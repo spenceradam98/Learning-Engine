@@ -438,3 +438,113 @@ test("folder download has one folder per module with only its own assignments", 
   assert.equal(zip[end + 10] | (zip[end + 11] << 8), files.length);
   assert.equal(E.safeName('a/b:c?'), "a-b-c-");
 });
+
+// ------------------------------------------------- lessons into notes ---
+
+test("a lesson can be saved into the assignment's notes without doubling up", () => {
+  const a = {notes: "My own idea.", lessons: {"Gain staging": [{role: "assistant", content: "**Gain** sets the level."}]}};
+  assert.ok(!E.lessonSaved(a, "Gain staging"));
+  assert.equal(E.lessonToNotes(a, "Gain staging"), 1);
+  assert.match(a.notes, /^My own idea\.\n\n## Lesson: Gain staging\n\n\*\*Gain\*\* sets the level\.\n$/);
+  assert.ok(E.lessonSaved(a, "Gain staging"));
+  assert.equal(E.lessonToNotes(a, "Gain staging"), 0);  // pressing again adds nothing
+  // A follow-up adds only the new part.
+  a.lessons["Gain staging"].push({role: "user", content: "Why?"}, {role: "assistant", content: "To avoid clipping."});
+  assert.ok(!E.lessonSaved(a, "Gain staging"));
+  assert.equal(E.lessonToNotes(a, "Gain staging"), 2);
+  assert.match(a.notes, /## Lesson: Gain staging \(continued\)\n\nQ: Why\?\n\nTo avoid clipping\.\n$/);
+  assert.equal((a.notes.match(/sets the level/g) || []).length, 1);
+  // Two lessons for different concepts both stay in the notes.
+  a.lessons["Feedback"] = [{role: "assistant", content: "Feedback is a loop."}];
+  E.lessonToNotes(a, "Feedback");
+  assert.match(a.notes, /Gain staging[\s\S]*Feedback is a loop/);
+  const b = {lessons: {}};
+  assert.equal(E.lessonToNotes(b, "Nothing"), 0);
+  assert.equal(b.notes, undefined);
+});
+
+// ---------------------------------------------------------- read aloud ---
+
+test("text is cleaned of Markdown and split into short pieces for reading aloud", () => {
+  assert.equal(E.speakableText("## Gain\n**Bold** and *italic* `code` [link](http://x)\n- item"), "Gain.\nBold and italic code link\nitem");
+  const long = "This sentence is fine. " + "word ".repeat(80) + "end.";
+  const parts = E.speechChunks(long, 120);
+  assert.ok(parts.every((p) => p.length <= 121), parts.map((p) => p.length).join(","));
+  assert.equal(parts[0], "This sentence is fine.");
+  assert.deepEqual(E.speechChunks("```\ncode\n```\n---\n"), []);
+});
+
+test("teacher voices skip joke voices and put English and your accent first", () => {
+  const voices = [
+    {name: "Amelie", lang: "fr-CA", voiceURI: "a", localService: true},
+    {name: "Zarvox", lang: "en-US", voiceURI: "z", localService: true},
+    {name: "Samantha", lang: "en-US", voiceURI: "s", localService: true},
+    {name: "Moira", lang: "en-IE", voiceURI: "m", localService: true},
+    {name: "Google UK English Male", lang: "en-GB", voiceURI: "g", localService: false},
+    {name: "Daniel (Enhanced)", lang: "en_GB", voiceURI: "d", localService: true},
+  ];
+  const t = E.teacherVoices(voices, {lang: "en-IE"});
+  assert.deepEqual(t.map((x) => x.id), ["m", "s", "d", "g"]);
+  assert.equal(t[2].label, "Daniel (enhanced) · British");
+  assert.equal(t[3].label, "UK English Male · British · needs internet");
+  assert.equal(E.teacherVoices(voices, {lang: "en-GB", allLanguages: true}).length, 5);
+});
+
+test("read-aloud settings are remembered", () => {
+  const st = new E.Store();
+  assert.deepEqual(E.loadSpeech(st), {voice: "", rate: 1, allLanguages: false});
+  E.saveSpeech(st, {voice: "d", rate: 1.2});
+  E.saveSpeech(st, {allLanguages: true});
+  assert.deepEqual(E.loadSpeech(st), {voice: "d", rate: 1.2, allLanguages: true});
+  E.saveSpeech(st, {rate: 9});
+  assert.equal(E.loadSpeech(st).rate, 1);
+});
+
+// -------------------------------------------------------------- themes ---
+
+test("every theme in the picker has all its colours in themes.css", async () => {
+  const fs = await import("node:fs");
+  const css = fs.readFileSync(new URL("../../app/themes.css", import.meta.url), "utf8");
+  const tokens = ["bg", "card", "text", "muted", "line", "accent", "accent-text", "good", "good-bg", "bad", "bad-bg", "warn", "warn-bg", "chip"];
+  assert.ok(E.THEMES.length >= 15);
+  for (const t of E.THEMES.filter((x) => x.key !== "system")) {
+    const m = css.match(new RegExp('\\[data-theme="' + t.key + '"\\] \\{([^}]*)\\}'));
+    assert.ok(m, t.key);
+    for (const tok of tokens) assert.match(m[1], new RegExp("--" + tok + ": #[0-9a-f]{6}"), t.key + " " + tok);
+  }
+});
+
+test("theme and text size are remembered, with safe defaults", () => {
+  const st = new E.Store();
+  assert.deepEqual(E.loadTheme(st), {name: "system", size: "normal"});
+  E.saveTheme(st, {name: "studio"});
+  assert.deepEqual(E.saveTheme(st, {size: "large"}), {name: "studio", size: "large"});
+  st.set("theme", {name: "nope", size: "huge"});
+  assert.deepEqual(E.loadTheme(st), {name: "system", size: "normal"});
+});
+
+test("quiz answers can be added to the module's or assignment's notes, once each", () => {
+  const st = new E.Store();
+  const r = {id: "q1", question: "What does gain do?", choices: ["Sets input level", "Pans", "Mutes", "EQ"], answer_index: 0, chosen: 2, explanation: "Gain sets the input level."};
+  new E.Modules(st).update("live", {my_notes: "My mic list."});
+  assert.deepEqual(E.quizToNotes(st, "live", r, "Think of it as the volume at the door."), {added: true, name: new E.Modules(st).get("live").name});
+  const notes = new E.Modules(st).get("live").my_notes;
+  assert.match(notes, /^My mic list\.\n\n## Quiz: What does gain do\?\n\nAnswer: Sets input level\nI picked: Mutes\n\nGain sets the input level\.\n\nThink of it as the volume at the door\.\n$/);
+  assert.equal(E.quizToNotes(st, "live", r).added, false);
+  const a = new E.Assignments(st).add({title: "Gig report", brief: "Report.", module: "live"});
+  const x = E.quizToNotes(st, E.ASSIGNMENT_PREFIX + a.id, Object.assign({}, r, {chosen: 0}));
+  assert.deepEqual(x, {added: true, name: "Gig report"});
+  const an = new E.Assignments(st).get(a.id).notes;
+  assert.match(an, /## Quiz: What does gain do\?/);
+  assert.ok(!/I picked/.test(an));
+});
+
+test("quiz results carry the question so it can be saved", async () => {
+  const store = new E.Store();
+  const bank = new E.QuestionBank(store, "midi"); bank.questions = [q("a", {difficulty: 2})]; bank.save();
+  const s = new E.QuizSession(store, null, "midi", 1);
+  await s.next();
+  const r = s.answer(1, 2);
+  assert.equal(r.id, "a"); assert.equal(r.question, "Question a about things?"); assert.deepEqual(r.choices, ["a", "b", "c", "d"]);
+  assert.equal(E.quizToNotes(store, "midi", r).added, true);
+});

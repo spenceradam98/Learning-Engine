@@ -173,6 +173,14 @@ Open the **Modules** tab. Each module is a folder with its own questions, progre
 - The starter modules can be renamed, edited or deleted like any other. Assignments you saved before modules existed are in **General**.
 - **Settings > Download everything as folders (.zip)** gives you one folder per module, each with its notes and its own assignments.
 
+## Lessons, notes, listening and themes
+
+- **Learn tab:** press **Teach me** on as many key concepts as you like. Each lesson stays open under its concept, so opening another never wipes the one you were reading. Ask follow-up questions under each lesson.
+- **Save to my notes** copies a lesson (and its follow-ups) into the assignment's **My notes** tab, where you can edit it. Press it again after a follow-up and only the new part is added. "Teach me again" warns you first if the lesson isn't in your notes yet.
+- **Quiz answers into notes:** after each quiz answer, **📝 Add to my notes** saves the question, the right answer, what you picked and the explanation. It goes to the notes of the module or assignment you're quizzing. At the end of a quiz you can add all the ones you missed, or every question, in one click. Each question is only added once.
+- **Listen:** lessons, notes, briefs, AI feedback and quiz answers have a **▶ Listen** button. A player at the bottom keeps going while you move around the app, with pause, skip, a teacher picker and speed. Choose your teacher's voice and speed in **Settings > Listen**. It uses the voices already on your computer and in Chrome: free, no account, no setup. To get more voices on a Mac, go to System Preferences > Accessibility > Spoken Content > System Voice > Customize.
+- **Themes:** pick one of 16 themes (light, dark, Studio desk, Neon club, Synthwave, Vinyl café, Paper, High contrast and more) and a text size in **Settings > Look**.
+
 ## Assignments: coaching, not ghost-writing
 
 The writing coach is built to help you write **your own** assignment. It explains concepts, suggests a structure as headings with guiding questions, gives hints when you're stuck, and gives feedback on your draft against the brief and rubric. It's instructed never to write paragraphs of the assignment for you or rewrite your text.
