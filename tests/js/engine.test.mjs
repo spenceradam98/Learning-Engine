@@ -522,3 +522,29 @@ test("theme and text size are remembered, with safe defaults", () => {
   st.set("theme", {name: "nope", size: "huge"});
   assert.deepEqual(E.loadTheme(st), {name: "system", size: "normal"});
 });
+
+test("quiz answers can be added to the module's or assignment's notes, once each", () => {
+  const st = new E.Store();
+  const r = {id: "q1", question: "What does gain do?", choices: ["Sets input level", "Pans", "Mutes", "EQ"], answer_index: 0, chosen: 2, explanation: "Gain sets the input level."};
+  new E.Modules(st).update("live", {my_notes: "My mic list."});
+  assert.deepEqual(E.quizToNotes(st, "live", r, "Think of it as the volume at the door."), {added: true, name: new E.Modules(st).get("live").name});
+  const notes = new E.Modules(st).get("live").my_notes;
+  assert.match(notes, /^My mic list\.\n\n## Quiz: What does gain do\?\n\nAnswer: Sets input level\nI picked: Mutes\n\nGain sets the input level\.\n\nThink of it as the volume at the door\.\n$/);
+  assert.equal(E.quizToNotes(st, "live", r).added, false);
+  const a = new E.Assignments(st).add({title: "Gig report", brief: "Report.", module: "live"});
+  const x = E.quizToNotes(st, E.ASSIGNMENT_PREFIX + a.id, Object.assign({}, r, {chosen: 0}));
+  assert.deepEqual(x, {added: true, name: "Gig report"});
+  const an = new E.Assignments(st).get(a.id).notes;
+  assert.match(an, /## Quiz: What does gain do\?/);
+  assert.ok(!/I picked/.test(an));
+});
+
+test("quiz results carry the question so it can be saved", async () => {
+  const store = new E.Store();
+  const bank = new E.QuestionBank(store, "midi"); bank.questions = [q("a", {difficulty: 2})]; bank.save();
+  const s = new E.QuizSession(store, null, "midi", 1);
+  await s.next();
+  const r = s.answer(1, 2);
+  assert.equal(r.id, "a"); assert.equal(r.question, "Question a about things?"); assert.deepEqual(r.choices, ["a", "b", "c", "d"]);
+  assert.equal(E.quizToNotes(store, "midi", r).added, true);
+});

@@ -1110,6 +1110,33 @@ export function lessonToNotes(a, name) {
   a.saved_lessons[name] = msgs.length;
   return fresh.length;
 }
+// Adds a quiz question, its answer and explanation to the notes of whatever you
+// were quizzing: an assignment's notes, or a module's "My notes". Each question is
+// added once. `extra` is an optional re-explanation. Returns {added, name}.
+export function quizToNotes(store, key, r, extra) {
+  const lines = ["## Quiz: " + r.question, "", "Answer: " + r.choices[r.answer_index]];
+  if (r.chosen != null && r.chosen !== r.answer_index && r.choices[r.chosen] != null) lines.push("I picked: " + r.choices[r.chosen]);
+  lines.push("", r.explanation);
+  if (extra && extra.trim()) lines.push("", extra.trim());
+  const block = lines.join("\n");
+  const append = (notes) => ((notes || "").replace(/\s+$/, "") + (notes && notes.trim() ? "\n\n" : "") + block + "\n");
+  if (key.startsWith(ASSIGNMENT_PREFIX)) {
+    const asg = new Assignments(store), a = asg.get(key.slice(ASSIGNMENT_PREFIX.length));
+    a.saved_quiz = a.saved_quiz || [];
+    if (r.id && a.saved_quiz.includes(r.id)) return {added: false, name: a.title};
+    a.notes = append(a.notes);
+    if (r.id) a.saved_quiz.push(r.id);
+    asg.save(a);
+    return {added: true, name: a.title};
+  }
+  const mods = new Modules(store), m = mods.get(key);
+  m.saved_quiz = m.saved_quiz || [];
+  if (r.id && m.saved_quiz.includes(r.id)) return {added: false, name: m.name};
+  m.my_notes = append(m.my_notes);
+  if (r.id) m.saved_quiz.push(r.id);
+  mods.save(m);
+  return {added: true, name: m.name};
+}
 // True when every part of the lesson is already in the notes.
 export function lessonSaved(a, name) {
   const msgs = ((a.lessons || {})[name] || []);
@@ -1382,7 +1409,7 @@ export class QuizSession {
     const dec = this.progress.record(q, chosen, confidence, this.mode !== "review");
     const correct = chosen != null && chosen === q.answer_index;
     this.asked.push(q.id);
-    const r = {correct, chosen, answer_index: q.answer_index, explanation: q.explanation, question: q.question, choices: q.choices,
+    const r = {id: q.id, subtopic: q.subtopic || "", correct, chosen, answer_index: q.answer_index, explanation: q.explanation, question: q.question, choices: q.choices,
       difficulty_before: before, difficulty: dec.difficulty, change: dec.change, reexplain: dec.reexplain};
     this.results.push(r);
     this.lastWrong = correct ? null : {q, chosen};

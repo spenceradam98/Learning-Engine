@@ -230,16 +230,29 @@ async function showAnswer(r) {
   let html = '<div class="note ' + (r.correct ? "good" : "bad") + '">' + (r.correct ? "Correct! " : "Not quite. ") + esc(r.explanation) + "</div>";
   if (r.change === "up") html += '<div class="note good">Three in a row. Moving up to level ' + r.difficulty + ".</div>";
   if (r.change === "down") html += '<div class="note warn">Dropping to level ' + r.difficulty + " so we can rebuild the basics.</div>";
-  if (Speech.supported) html += '<div class="btns" style="margin-top:6px"><button class="btn secondary" id="quiz-listen">▶ Listen to the answer</button></div>';
+  html += '<div class="btns" style="margin-top:6px"><button class="btn secondary" id="quiz-note">📝 Add to my notes</button>' +
+    (Speech.supported ? '<button class="btn secondary" id="quiz-listen">▶ Listen to the answer</button>' : "") + '</div><div id="quiz-note-msg"></div>';
   html += '<div id="reexplain"></div>';
   out.innerHTML = html;
+  const key = QUIZ.s.key;
+  let extra = "";
   if ($("quiz-listen")) {
     $("quiz-listen").onclick = () => Speech.play("Quiz answer", r.question + "\n\nThe answer is " + r.choices[r.answer_index] + ".\n\n" + r.explanation);
   }
+  $("quiz-note").onclick = () => {
+    try {
+      flushModNotes();
+      const x = E.quizToNotes(store, key, r, extra);
+      $("quiz-note").disabled = true;
+      $("quiz-note").textContent = "✓ In my notes";
+      note($("quiz-note-msg"), "good", (x.added ? "Added to your notes for " : "Already in your notes for ") + x.name + "." +
+        (key.startsWith(E.ASSIGNMENT_PREFIX) ? " Find them in the assignment's My notes tab." : " Find them in Modules > " + x.name + "."));
+    } catch (e) { note($("quiz-note-msg"), "bad", e.message); }
+  };
   if (r.reexplain && E.isConfigured(SETTINGS)) {
     const box = $("reexplain");
     box.innerHTML = "<h3>Let's go over this again</h3>";
-    await streamTo(() => QUIZ.s.reexplain(), box, true);
+    extra = (await streamTo(() => QUIZ.s.reexplain(), box, true)) || "";
   }
   out.insertAdjacentHTML("beforeend", '<div class="btns"><button class="btn" id="quiz-next">' + (QUIZ.s.finished ? "See results" : "Next question") + "</button></div>");
   $("quiz-next").focus();
@@ -249,8 +262,23 @@ function showSummary(s) {
   $("quiz-body").innerHTML = "<h3>You got " + s.correct + "/" + s.answered + " right</h3>" +
     (s.mode === "review" ? "<p>Review done. Missed ones will come back again soon.</p>" : "<p>Level " + s.start_difficulty + " → " + s.end_difficulty + "</p>") +
     (s.weak_spots.length ? "<p>Weakest right now: " + s.weak_spots.map((w) => esc(w.subtopic)).join(", ") + "</p>" : "") +
-    '<div class="btns"><button class="btn" id="quiz-again">Done</button></div>';
+    '<div class="btns"><button class="btn" id="quiz-again">Done</button>' +
+    (s.answered ? '<button class="btn secondary" id="quiz-note-wrong">📝 Add the ones I missed to my notes</button><button class="btn secondary" id="quiz-note-all">📝 Add all ' + s.answered + " to my notes</button>" : "") +
+    '</div><div id="quiz-sum-msg"></div>';
   $("quiz-again").onclick = resetQuiz;
+  const sess = QUIZ.s, addMany = (list) => {
+    try {
+      flushModNotes();
+      let n = 0, name = "";
+      for (const r of list) { const x = E.quizToNotes(store, sess.key, r); if (x.added) n++; name = x.name; }
+      note($("quiz-sum-msg"), "good", list.length ? "Added " + n + " question" + (n === 1 ? "" : "s") + " to your notes for " + name + "." +
+        (list.length > n ? " " + (list.length - n) + " were already there." : "") : "You didn't miss any. Nice work.");
+    } catch (e) { note($("quiz-sum-msg"), "bad", e.message); }
+  };
+  if ($("quiz-note-all")) {
+    $("quiz-note-all").onclick = () => addMany(sess.results);
+    $("quiz-note-wrong").onclick = () => addMany(sess.results.filter((r) => !r.correct));
+  }
   QUIZ = null;
 }
 function resetQuiz() {
