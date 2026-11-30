@@ -4,7 +4,7 @@
 // This mirrors the Python engine in ../engine (same data format), so backups
 // move between the two.
 
-export const APP_VERSION = "2.3.0";
+export const APP_VERSION = "2.4.0";
 
 // ---------------------------------------------------------------- settings ---
 
@@ -804,6 +804,22 @@ export const prompts = {
       "Re-teach the underlying concept from scratch in simple terms (under 200 words): 1) the core idea, " +
       "2) why my answer was tempting but wrong, 3) a real-world example, 4) one memory tip."}];
   },
+  // Rewrites text as a lesson to be listened to, for the read-aloud teacher.
+  spokenLesson(title, text, part, parts) {
+    return [{role: "system", content: "You are a warm, clear music technology teacher recording an audio lesson for one student. " +
+      "You turn written material into a script that will be read aloud by a text-to-speech voice."},
+    {role: "user", content: "Turn this into a spoken lesson script" + (title ? ' about "' + title + '"' : "") +
+      (parts > 1 ? " (part " + part + " of " + parts + (part > 1 ? ", so carry on without a new introduction" : "") + ")" : "") + ".\n\n" +
+      "Rules:\n" +
+      "- Teach it, don't just read it: explain in a natural speaking voice, in short sentences (under 25 words), one idea per line.\n" +
+      "- Signpost: say what's coming, link ideas (\"so\", \"that's why\", \"now\"), and end with a two or three line recap.\n" +
+      "- Start a line with KEY: when it states a key point the student must remember. Use it for the most important ideas only, about one line in four.\n" +
+      "- Leave an empty line between sections. Put [pause] on its own line after a question you want the student to think about.\n" +
+      "- Keep every fact in the text and add no new facts. You may add one short everyday example or analogy to make a hard idea click.\n" +
+      "- Write symbols and short forms as spoken words: decibels, hertz, milliseconds, for example, percent. Keep acronyms people say as letters, like MIDI or DAW.\n" +
+      "- Plain text only: no Markdown, no bullet symbols, no headings, no emojis. Don't greet the student or give yourself a name.\n\n" +
+      'Text:\n"""\n' + trim(text, 4000) + '\n"""'}];
+  },
   weakSpots(topicName, weak, misses) {
     const lines = weak.map((w) => "- " + w.subtopic + " (mastery " + Math.round(w.mastery * 100) + "%, " + w.seen + " answered)");
     const miss = misses.map((m) => "- " + m.slice(0, 150)).join("\n") || "- none recorded";
@@ -828,6 +844,16 @@ export const prompts = {
     return [{role: "system", content: TUTOR_SYSTEM}, {role: "user", content: prompts.brief(a) +
       '\nTeach me the concept "' + c.name + '" (' + (c.why || "") + "). Under 300 words: explain the idea, give a concrete " +
       "example, show how it connects to this assignment, and end with two questions I should be able to answer before I start writing."}];
+  },
+  // An interactive lesson: short steps, each followed by a quick check question.
+  learnSteps(a, c) {
+    return [{role: "system", content: TUTOR_SYSTEM + " You reply only with JSON."}, {role: "user", content: prompts.brief(a) +
+      '\nTeach me the concept "' + c.name + '" (' + (c.why || "") + ") as an interactive lesson in 3 to 5 short steps, " +
+      "building from the basics to how it applies to this assignment. Each step teaches ONE idea in 50-110 words with a concrete " +
+      "example (Markdown allowed, **bold** the key point), then asks a quick multiple-choice check question on that step, with 4 choices, " +
+      "exactly one correct, and a 1-2 sentence explanation. End with a recap of 2-3 sentences.\n" +
+      'Reply ONLY with JSON like: {"steps": [{"teach": "...", "question": "...?", "choices": ["...", "...", "...", "..."], ' +
+      '"answer_index": 0, "explanation": "..."}], "recap": "..."}'}];
   },
   followup(a, c, history, question) {
     return [{role: "system", content: TUTOR_SYSTEM + ' The student is studying "' + c.name + '" for the assignment "' + a.title + '".'}]
@@ -1093,6 +1119,54 @@ export async function concepts(llm, assignments, a, refresh) {
   a.concepts = await llm.chatJson(prompts.concepts(a), CONCEPTS_SCHEMA, validateConcepts, {temperature: 0.3, maxTokens: 500});
   assignments.save(a);
   return a.concepts;
+}
+
+const LESSON_SCHEMA = {type: "object", properties: {
+  steps: {type: "array", minItems: 3, maxItems: 5, items: {type: "object", properties: {
+    teach: {type: "string"}, question: {type: "string"}, choices: {type: "array", items: {type: "string"}, minItems: 4, maxItems: 4},
+    answer_index: {type: "integer", minimum: 0, maximum: 3}, explanation: {type: "string"}},
+    required: ["teach", "question", "choices", "answer_index", "explanation"]}},
+  recap: {type: "string"}}, required: ["steps", "recap"]};
+
+export function validateLessonSteps(obj) {
+  const items = obj && Array.isArray(obj.steps) ? obj.steps : Array.isArray(obj) ? obj : null;
+  if (!items) throw new Error("expected a list of steps");
+  const steps = [];
+  for (const it of items) {
+    if (!it || typeof it !== "object") continue;
+    const teach = String(it.teach || it.text || "").trim();
+    if (teach.length < 40) continue;
+    let q;
+    try { q = validateQuestion(it); } catch (e) { continue; }
+    steps.push(Object.assign({teach}, q));
+  }
+  if (steps.length < 2) throw new Error("need at least 2 complete steps");
+  return {steps: steps.slice(0, 6), recap: String((obj && obj.recap) || "").trim()};
+}
+
+// The whole interactive lesson as Markdown: what goes into your notes.
+export function lessonStepsMarkdown(lesson) {
+  const out = [];
+  lesson.steps.forEach((st, i) => {
+    out.push("### Step " + (i + 1), "", st.teach, "", "**Quick check:** " + st.question, "",
+      "Answer: " + st.choices[st.answer_index] + ". " + st.explanation, "");
+  });
+  if (lesson.recap) out.push("### Recap", "", lesson.recap);
+  return out.join("\n").trim();
+}
+// For listening: each step, then its question with a moment to think, then the answer.
+export function lessonListenText(lesson) {
+  const out = [];
+  lesson.steps.forEach((st, i) => {
+    out.push("## Step " + (i + 1), "", st.teach, "", "Quick question. " + st.question,
+      st.choices.map((c, j) => "Option " + "ABCD"[j] + ", " + c + ".").join("\n"), "[pause]", "The answer is " + st.choices[st.answer_index] + ". " + st.explanation, "");
+  });
+  if (lesson.recap) out.push("## Recap", "", lesson.recap);
+  return out.join("\n");
+}
+export async function lessonSteps(llm, a, c) {
+  const lesson = await llm.chatJson(prompts.learnSteps(a, c), LESSON_SCHEMA, validateLessonSteps, {temperature: 0.5, maxTokens: 2200});
+  return {role: "assistant", content: lessonStepsMarkdown(lesson), steps: lesson.steps, recap: lesson.recap, shown: 1, answers: {}};
 }
 
 // Copies a "Teach me" lesson (and its follow-ups) into the assignment's notes.
@@ -1564,9 +1638,119 @@ export function speechChunks(text, max) {
   return out.filter((c) => /[a-z0-9]/i.test(c));
 }
 
+// --- Teaching it aloud, not just reading it ---
+// A spoken lesson is a list of segments: {text, key, pause}. `key` marks a key
+// point (said a little slower and brighter, with a pause before it) and `pause`
+// is the silence after it, in milliseconds.
+export const PAUSES = {sentence: 0, line: 350, list: 400, para: 750, heading: 650, key: 600, beforeKey: 300, think: 1300};
+
+// Says symbols and short forms the way a teacher would.
+export function spokenWords(text) {
+  return String(text || "")
+    .replace(/(\d)\s?kHz\b/g, "$1 kilohertz").replace(/(\d)\s?Hz\b/g, "$1 hertz").replace(/\bkHz\b/g, "kilohertz").replace(/\bHz\b/g, "hertz")
+    .replace(/(\d)\s?dBFS\b/gi, "$1 decibels full scale").replace(/\bdBFS\b/gi, "decibels full scale")
+    .replace(/(\d)\s?dB(u|V)\b/g, (m, d, u) => d + " dB " + u).replace(/(\d)\s?dB\b/g, "$1 decibels").replace(/\bdB\b/g, "decibels")
+    .replace(/(\d)\s?ms\b/g, "$1 milliseconds").replace(/(\d)\s?kbps\b/gi, "$1 kilobits per second").replace(/(\d)\s?bpm\b/gi, "$1 B P M")
+    .replace(/\be\.g\.,?/gi, "for example,").replace(/\bi\.e\.,?/gi, "that is,").replace(/\betc\./gi, "and so on.").replace(/\bvs\.?\s/gi, "versus ")
+    .replace(/\s&\s/g, " and ").replace(/(\d)\s?%/g, "$1 percent").replace(/\s?(→|->|=>)\s?/g, ", then ").replace(/\s?[–—]\s?/g, ", ")
+    .replace(/\s+\/\s+/g, " or ").replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}]/gu, "")
+    .replace(/\s{2,}/g, " ");
+}
+
+function pushText(out, text, key, pause) {
+  const pieces = speechChunks(spokenWords(text));
+  pieces.forEach((t, i) => out.push({text: t, key: !!key, pause: i === pieces.length - 1 ? pause : PAUSES.sentence}));
+}
+function addPause(out, ms) { if (out.length) out[out.length - 1].pause = Math.max(out[out.length - 1].pause || 0, ms); }
+
+// "Read it as written", but with a teacher's rhythm: headings and **bold** points
+// are stressed, and paragraphs, list items and headings get real pauses.
+export function speechPlan(text) {
+  const out = [];
+  const lines = String(text || "").replace(/```[\s\S]*?```/g, " ").split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    if (!raw.trim()) { addPause(out, PAUSES.para); continue; }
+    if (/^\s*\[\s*pause\s*\]\s*$/i.test(raw)) { addPause(out, PAUSES.think); continue; }
+    const heading = /^\s*#{1,6}\s+/.test(raw), item = /^\s*([-*•]|\d+[.)])\s+/.test(raw);
+    if (heading) { addPause(out, PAUSES.beforeKey); pushText(out, speakableText(raw), true, PAUSES.heading); continue; }
+    // Sentences holding **bold** words are the key points.
+    const sentences = raw.match(/[^.!?]+(?:[.!?]+["')\]]*|$)/g) || [raw];
+    sentences.forEach((snt, j) => {
+      if (!snt.trim()) return;
+      const key = /(\*\*|__)\S/.test(snt);
+      if (key) addPause(out, PAUSES.beforeKey);
+      const last = j === sentences.length - 1;
+      pushText(out, speakableText(snt), key, last ? (item ? PAUSES.list : PAUSES.line) : key ? PAUSES.key : PAUSES.sentence);
+    });
+  }
+  return out;
+}
+
+// Turns lines of a spoken-lesson script from the AI into segments.
+export function scriptSegments(lines) {
+  const out = [];
+  for (const raw of lines) {
+    const line = raw.replace(/\r/g, "").trim();
+    if (!line) { addPause(out, PAUSES.para); continue; }
+    if (/^\[?\s*pause\s*\]?\.?$/i.test(line)) { addPause(out, PAUSES.think); continue; }
+    const m = line.match(/^\**\s*KEY\s*[:\-]\s*\**\s*(.*)$/i);
+    const body = (m ? m[1] : line).replace(/\[\s*pause\s*\]/gi, "");
+    if (!speakableText(body)) continue;
+    if (m) addPause(out, PAUSES.beforeKey);
+    pushText(out, speakableText(body), !!m, m ? PAUSES.key : PAUSES.line);
+  }
+  return out;
+}
+
+// Feed it streamed text; it hands back segments for each complete line, so
+// speaking can start while the AI is still writing.
+export class ScriptReader {
+  constructor() { this.buf = ""; }
+  push(chunk) {
+    this.buf += chunk;
+    const parts = this.buf.split("\n");
+    this.buf = parts.pop();
+    return scriptSegments(parts);
+  }
+  end() { const rest = this.buf; this.buf = ""; return scriptSegments([rest]); }
+}
+
+// Long text is prepared in parts, so the first part can be heard sooner.
+export function scriptSections(text, max) {
+  max = max || 3500;
+  const paras = String(text || "").split(/\n\s*\n/), out = [];
+  let cur = "";
+  for (const p of paras) {
+    if (cur && (cur + "\n\n" + p).length > max) { out.push(cur); cur = p; } else cur = cur ? cur + "\n\n" + p : p;
+    while (cur.length > max * 1.5) { out.push(cur.slice(0, max)); cur = cur.slice(max); }
+  }
+  if (cur.trim()) out.push(cur);
+  return out;
+}
+
+export function textHash(s) {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return (h >>> 0).toString(36) + ":" + s.length;
+}
+// Prepared lessons are kept (the newest 25), so listening again starts at once.
+export function cachedScript(store, title, text) {
+  const all = store.get("spoken", {}) || {}, hit = all[textHash(title + "\n" + text)];
+  return hit && Array.isArray(hit.segments) ? hit.segments : null;
+}
+export function cacheScript(store, title, text, segments) {
+  const all = store.get("spoken", {}) || {};
+  all[textHash(title + "\n" + text)] = {segments, ts: nowIso()};
+  const keys = Object.keys(all).sort((a, b) => String(all[b].ts).localeCompare(String(all[a].ts)));
+  for (const k of keys.slice(25)) delete all[k];
+  try { store.set("spoken", all); } catch (e) { /* storage full: just don't keep it */ }
+}
+
 export function loadSpeech(store) {
   const s = store.get("speech", {}) || {};
-  return {voice: s.voice || "", rate: SPEECH_PACES.some((p) => p.rate === s.rate) ? s.rate : 1, allLanguages: !!s.allLanguages};
+  return {voice: s.voice || "", rate: SPEECH_PACES.some((p) => p.rate === s.rate) ? s.rate : 1, allLanguages: !!s.allLanguages,
+    mode: s.mode === "read" ? "read" : "teach"};
 }
 export function saveSpeech(store, s) {
   store.set("speech", Object.assign(loadSpeech(store), s));

@@ -583,7 +583,35 @@ async function loadConcepts(refresh) {
 }
 function conceptBox(i) { return $("ad-concepts").querySelector('.concept[data-i="' + i + '"]'); }
 function lessonHtml(msgs) {
-  return msgs.map((m) => m.role === "user" ? '<div class="me">' + esc(m.content) + "</div>" : '<div class="out">' + md(m.content) + "</div>").join("");
+  return msgs.map((m, mi) => m.role === "user" ? '<div class="me">' + esc(m.content) + "</div>" : m.steps ? stepsHtml(m, mi) : '<div class="out">' + md(m.content) + "</div>").join("");
+}
+// An interactive lesson: one step at a time, each with a quick check question.
+function stepsHtml(m, mi) {
+  const shown = Math.min(m.shown || 1, m.steps.length), answers = m.answers || {};
+  let html = '<p class="muted step-progress">Step ' + shown + " of " + m.steps.length + "</p>";
+  for (let i = 0; i < shown; i++) {
+    const st = m.steps[i], picked = answers[i];
+    html += '<div class="step"><div class="out">' + md(st.teach) + '</div><div class="check"><b>Quick check:</b> ' + esc(st.question) +
+      st.choices.map((c, j) => '<button class="choice' + (picked != null ? (j === st.answer_index ? " right" : j === picked ? " wrong" : "") : "") +
+        '" data-act="pick" data-m="' + mi + '" data-s="' + i + '" data-c="' + j + '"' + (picked != null ? " disabled" : "") + "><b>" + "ABCD"[j] + "</b>" + esc(c) + "</button>").join("");
+    if (picked != null) html += '<div class="note ' + (picked === st.answer_index ? "good" : picked === -1 ? "warn" : "bad") + '">' + (picked === st.answer_index ? "Yes! " : picked === -1 ? "Skipped. The answer is " + esc(st.choices[st.answer_index]) + ". " : "Not quite. ") + esc(st.explanation) + "</div>";
+    html += "</div></div>";
+    if (i === shown - 1) {
+      if (picked == null) html += '<div class="btns"><button class="btn secondary" data-act="skip" data-m="' + mi + '" data-s="' + i + '">Skip this question</button></div>';
+      else if (shown < m.steps.length) html += '<div class="btns"><button class="btn" data-act="next" data-m="' + mi + '">Continue to step ' + (shown + 1) + "</button></div>";
+    }
+  }
+  const finished = shown >= m.steps.length && answers[m.steps.length - 1] != null;
+  if (finished) {
+    const right = m.steps.filter((st, i) => answers[i] === st.answer_index).length;
+    html += '<div class="out"><h3>Recap</h3>' + md(m.recap || "") + '</div><p class="muted">You got ' + right + " of " + m.steps.length + " quick checks right.</p>";
+  }
+  return '<div class="steps">' + html + "</div>";
+}
+function updateStep(i, mi, change) {
+  const c = ASSIGN.concepts[i];
+  saveAssign((a) => { const m = a.lessons[c.name][mi]; change(m); });
+  renderLesson(i);
 }
 // Draws one lesson with its buttons. `streaming` leaves room for text still arriving.
 function renderLesson(i) {
@@ -619,7 +647,17 @@ $("ad-concepts").addEventListener("click", async (e) => {
     saveLessonToNotes(i);
   } else if (act === "listen") {
     const msgs = (ASSIGN.lessons || {})[c.name] || [];
-    Speech.play(c.name, [c.name].concat(msgs.map((m) => (m.role === "user" ? "You asked: " : "") + m.content)).join("\n\n"));
+    Speech.play(c.name, ["# " + c.name].concat(msgs.map((m) => m.role === "user" ? "You asked: " + m.content : m.steps ? E.lessonListenText(m) : m.content)).join("\n\n"));
+  } else if (act === "pick" || act === "skip") {
+    const mi = +btn.dataset.m, si = +btn.dataset.s, ch = act === "skip" ? -1 : +btn.dataset.c;
+    updateStep(i, mi, (m) => { m.answers = m.answers || {}; if (m.answers[si] == null) m.answers[si] = ch; });
+    const nb = box.querySelector('[data-act="next"]');
+    if (nb) nb.focus();
+  } else if (act === "next") {
+    const mi = +btn.dataset.m;
+    updateStep(i, mi, (m) => { m.shown = Math.min((m.shown || 1) + 1, m.steps.length); });
+    const steps = box.querySelectorAll(".step");
+    if (steps.length) steps[steps.length - 1].scrollIntoView({behavior: "smooth", block: "start"});
   } else if (act === "show") {
     renderLesson(i);
   } else if (act === "ask") {
@@ -647,10 +685,19 @@ async function teach(i) {
   const c = ASSIGN.concepts[i], box = conceptBox(i), lesson = box.querySelector(".lesson");
   lesson.classList.remove("hidden");
   box.querySelector('[data-act="toggle"]').textContent = "Hide lesson";
+  lesson.innerHTML = '<div class="chat lesson-body"><p class="thinking">Your teacher is planning a step-by-step lesson</p></div>';
+  const keep = (msg) => saveAssign((a) => { a.lessons = a.lessons || {}; a.lessons[c.name] = [msg]; a.saved_lessons = a.saved_lessons || {}; a.saved_lessons[c.name] = 0; });
+  // Interactive lesson first; if the AI can't manage the format, a normal lesson instead.
+  try {
+    keep(await E.lessonSteps(llm(), ASSIGN, c));
+    onRetry(0);
+    renderLesson(i);
+    return;
+  } catch (e) { console.warn("interactive lesson failed, teaching in one go", e); }
   lesson.innerHTML = '<div class="chat lesson-body"></div>';
   const text = await streamTo(() => llm().stream(E.prompts.learn(ASSIGN, c), {temperature: 0.6, maxTokens: 600}), lesson.querySelector(".lesson-body"), true);
   if (text) {
-    saveAssign((a) => { a.lessons = a.lessons || {}; a.lessons[c.name] = [{role: "assistant", content: text}]; a.saved_lessons = a.saved_lessons || {}; a.saved_lessons[c.name] = 0; });
+    keep({role: "assistant", content: text});
     renderLesson(i);
   } else if (((ASSIGN.lessons || {})[c.name] || []).length) {
     lesson.insertAdjacentHTML("beforeend", '<div class="btns"><button class="btn secondary" data-act="show">Show my saved lesson</button></div>');
@@ -999,12 +1046,15 @@ $("text-size").onchange = () => applyTheme(E.saveTheme(store, {size: $("text-siz
 window.addEventListener("storage", (e) => { if (e.key === "le:theme") applyTheme(E.loadTheme(store)); });
 
 // ------------------------------------------------------------- read aloud ---
-// Reads text in short pieces with the chosen teacher voice. Pausing remembers the
-// piece you were on, so resume, skip and changing the teacher all work instantly.
+// Reads a lesson in short pieces with the chosen teacher voice. In "Teach it" mode
+// the AI first turns the text into a spoken lesson (natural pauses, key points
+// stressed); speaking starts as soon as its first lines arrive. Pausing remembers
+// the piece you were on, so resume, skip and changing the teacher work instantly.
 const Speech = (() => {
   const synth = window.speechSynthesis;
   const supported = !!(synth && window.SpeechSynthesisUtterance);
-  let chunks = [], idx = 0, playing = false, token = 0, voices = [];
+  // segs: [{text, key, pause}]; done: false while the AI is still preparing more.
+  let segs = [], idx = 0, playing = false, waiting = false, done = true, token = 0, session = 0, timer = null, status = "";
   function allVoices() { return supported ? synth.getVoices() : []; }
   function teachers() {
     const sp = E.loadSpeech(store);
@@ -1033,44 +1083,111 @@ const Speech = (() => {
     sel.value = String(E.loadSpeech(store).rate);
   }
   function show() {
-    const on = chunks.length > 0;
+    const on = segs.length > 0 || !done;
     $("player").classList.toggle("hidden", !on);
     document.body.classList.toggle("playing", on);
-    $("pl-toggle").textContent = playing ? "Pause" : idx >= chunks.length ? "Play again" : "Resume";
-    $("pl-pos").textContent = on ? "(" + Math.min(idx + 1, chunks.length) + "/" + chunks.length + ")" : "";
+    const finished = done && idx >= segs.length;
+    $("pl-toggle").textContent = playing ? "Pause" : finished ? "Play again" : "Resume";
+    $("pl-pos").textContent = segs.length ? "(" + Math.min(idx + 1, segs.length) + "/" + segs.length + (done ? "" : "+") + ")" : "";
+    const cur = segs[Math.min(idx, segs.length - 1)];
+    $("pl-caption").innerHTML = status ? '<span class="muted">' + esc(status) + "</span>" : cur ? (cur.key ? "<b>" + esc(cur.text) + "</b>" : esc(cur.text)) : "";
+    $("pl-plain").classList.toggle("hidden", done || segs.length > 0);
   }
   function speakFrom(i) {
     const my = ++token;
+    clearTimeout(timer);
     synth.cancel();
-    idx = Math.max(0, Math.min(i, chunks.length));
-    if (idx >= chunks.length) { playing = false; show(); return; }
-    playing = true; show();
-    const u = new SpeechSynthesisUtterance(chunks[idx]);
+    idx = Math.max(0, Math.min(i, segs.length));
+    if (idx >= segs.length) {
+      waiting = playing && !done;  // the AI is still writing: carry on when more arrives
+      if (done) playing = false;
+      show();
+      return;
+    }
+    waiting = false; playing = true; status = ""; show();
+    const seg = segs[idx], sp = E.loadSpeech(store);
+    const u = new SpeechSynthesisUtterance(seg.text);
     const v = currentVoice();
     if (v) { u.voice = v; u.lang = v.lang; }
-    u.rate = E.loadSpeech(store).rate;
-    u.onend = () => { if (my === token && playing) speakFrom(idx + 1); };
+    u.rate = seg.key ? Math.max(0.6, sp.rate * 0.88) : sp.rate;  // key points: a little slower...
+    u.pitch = seg.key ? 1.08 : 1;                               // ...and a little brighter
+    u.onend = () => {
+      if (my !== token || !playing) return;
+      const gap = (seg.pause || 0) / Math.max(0.75, sp.rate);
+      timer = setTimeout(() => { if (my === token && playing) speakFrom(idx + 1); }, gap);
+    };
     u.onerror = (e) => {
       if (my !== token || e.error === "interrupted" || e.error === "canceled") return;
-      playing = false; show();
-      $("pl-pos").textContent = "Couldn't read this aloud (" + (e.error || "error") + "). Try another teacher.";
+      playing = false; status = "Couldn't read this aloud (" + (e.error || "error") + "). Try another teacher."; show();
     };
     synth.speak(u);
   }
+  function add(more) {
+    if (!more.length) return;
+    segs = segs.concat(more);
+    if (waiting) speakFrom(idx); else show();
+  }
+  function finish() { done = true; if (waiting) { waiting = false; playing = false; } show(); }
+  // Asks the AI to turn the text into a spoken lesson, part by part, speaking as it goes.
+  async function prepare(my, title, text) {
+    const parts = E.scriptSections(text), all = [];
+    for (let p = 0; p < parts.length; p++) {
+      const reader = new E.ScriptReader();
+      try {
+        for await (const chunk of llm().stream(E.prompts.spokenLesson(title, parts[p], p + 1, parts.length), {temperature: 0.5, maxTokens: 1800})) {
+          if (my !== session) return;
+          const got = reader.push(chunk);
+          all.push(...got); add(got);
+        }
+        if (my !== session) return;
+        const rest = reader.end();
+        all.push(...rest); add(rest);
+      } catch (e) {
+        if (my !== session) return;
+        // Couldn't prepare this part: read the rest as written so nothing is lost.
+        const plain = E.speechPlan(parts.slice(p).join("\n\n"));
+        if (!segs.length) showBanner("warn", "Your teacher couldn't prepare this (" + e.message.slice(0, 120) + "), so it's being read as written.");
+        add(plain);
+        if (!playing && !waiting) speakFrom(0);
+        finish();
+        onRetry(0);
+        return;
+      }
+    }
+    if (my !== session) return;
+    onRetry(0);
+    if (all.length) E.cacheScript(store, title, text, all);
+    finish();
+  }
   const api = {
     supported,
-    play(title, text) {
+    play(title, text, opts) {
       if (!supported) { showBanner("warn", "This browser can't read aloud. Use Chrome, Edge or Safari."); return; }
-      chunks = E.speechChunks(text);
-      if (!chunks.length) { showBanner("warn", "There's nothing to read yet."); return; }
+      opts = opts || {};
+      if (!E.speakableText(text)) { showBanner("warn", "There's nothing to read yet."); return; }
+      const my = ++session;
+      token++; clearTimeout(timer); synth.cancel();
+      segs = []; idx = 0; playing = false; waiting = false; done = true; status = "";
       $("pl-title").textContent = title || "Reading aloud";
       fillSelect($("pl-voice"), false); fillRate($("pl-rate"));
-      speakFrom(0);
+      const teach = !opts.asWritten && E.loadSpeech(store).mode === "teach" && E.isConfigured(SETTINGS) && E.speakableText(text).length > 60;
+      const cached = teach ? E.cachedScript(store, title || "", text) : null;
+      if (!teach || cached) {
+        segs = cached || E.speechPlan(text);
+        speakFrom(0);
+        return;
+      }
+      done = false; playing = true; waiting = true;
+      status = "Your teacher is reading it through first...";
+      api._source = {title, text};
+      show();
+      prepare(my, title || "", text);
     },
-    pause() { token++; playing = false; synth.cancel(); show(); },
-    toggle() { if (playing) api.pause(); else speakFrom(idx >= chunks.length ? 0 : idx); },
-    skip(n) { if (chunks.length) speakFrom(idx + n); },
-    stop() { token++; playing = false; synth.cancel(); chunks = []; idx = 0; show(); },
+    asWritten() { if (api._source) api.play(api._source.title, api._source.text, {asWritten: true}); },
+    pause() { token++; clearTimeout(timer); playing = false; waiting = false; synth.cancel(); show(); },
+    toggle() { if (playing || waiting) api.pause(); else speakFrom(done && idx >= segs.length ? 0 : idx); },
+    skip(n) { if (segs.length) { playing = true; speakFrom(idx + n); } },
+    stop() { session++; token++; clearTimeout(timer); playing = false; waiting = false; done = true; synth.cancel(); segs = []; idx = 0; status = ""; show(); },
     restartPiece() { if (playing) speakFrom(idx); },
     fillSelect, fillRate, teachers,
   };
@@ -1078,6 +1195,7 @@ const Speech = (() => {
   return api;
 })();
 $("pl-toggle").onclick = () => Speech.toggle();
+$("pl-plain").onclick = () => Speech.asWritten();
 $("pl-stop").onclick = () => Speech.stop();
 $("pl-next").onclick = () => Speech.skip(1);
 $("pl-back").onclick = () => Speech.skip(-1);
@@ -1090,6 +1208,7 @@ function fillSpeech() {
   $("sp-controls").classList.toggle("hidden", !Speech.supported);
   if (!Speech.supported) return;
   $("sp-all").checked = E.loadSpeech(store).allLanguages;
+  document.querySelectorAll('input[name="sp-mode"]').forEach((r) => (r.checked = r.value === E.loadSpeech(store).mode));
   const list = Speech.fillSelect($("sp-voice"), true);
   Speech.fillRate($("sp-rate"));
   const accents = new Set(list.map((t) => t.accent));
@@ -1098,6 +1217,7 @@ function fillSpeech() {
 }
 $("sp-voice").onchange = () => E.saveSpeech(store, {voice: $("sp-voice").value});
 $("sp-rate").onchange = () => E.saveSpeech(store, {rate: +$("sp-rate").value});
+$("sp-modes").addEventListener("change", (e) => { if (e.target.name === "sp-mode") E.saveSpeech(store, {mode: e.target.value}); });
 $("sp-all").onchange = () => { E.saveSpeech(store, {allLanguages: $("sp-all").checked}); fillSpeech(); };
 $("sp-preview").onclick = () => {
   E.saveSpeech(store, {voice: $("sp-voice").value});

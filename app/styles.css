@@ -113,3 +113,14 @@ body.playing main { padding-bottom: 120px; }
 label.check { display: flex; align-items: center; gap: 8px; font-weight: normal; margin-top: 10px; }
 label.check input { width: auto; }
 .listen-row { margin-top: 6px; }
+
+#player .player-caption { flex: 1 1 100%; text-align: center; font-size: 15px; min-height: 1.4em; max-height: 3em; overflow: hidden; }
+#player .player-caption:empty { display: none; }
+label.check span { flex: 1; }
+label.check input[type=radio] { margin-top: 4px; align-self: flex-start; }
+
+/* Interactive lessons */
+.steps .step { margin-bottom: 14px; }
+.steps .check { margin-top: 8px; padding: 10px 12px; border-radius: 10px; background: var(--card); border: 1px solid var(--line); }
+.steps .check .choice { margin-top: 8px; }
+.step-progress { margin: 0 0 6px; font-size: 13px; }
