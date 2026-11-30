@@ -4,7 +4,7 @@
 // This mirrors the Python engine in ../engine (same data format), so backups
 // move between the two.
 
-export const APP_VERSION = "2.2.0";
+export const APP_VERSION = "2.3.0";
 
 // ---------------------------------------------------------------- settings ---
 
@@ -1095,6 +1095,27 @@ export async function concepts(llm, assignments, a, refresh) {
   return a.concepts;
 }
 
+// Copies a "Teach me" lesson (and its follow-ups) into the assignment's notes.
+// Only the part not already saved is added, so pressing it twice never doubles up.
+// Returns how many new messages were added (0 = already in your notes).
+export function lessonToNotes(a, name) {
+  const msgs = ((a.lessons || {})[name] || []);
+  a.saved_lessons = a.saved_lessons || {};
+  const from = Math.min(a.saved_lessons[name] || 0, msgs.length);
+  const fresh = msgs.slice(from);
+  if (!fresh.length) return 0;
+  const body = fresh.map((m) => m.role === "user" ? "Q: " + m.content : m.content).join("\n\n");
+  const heading = from ? "## Lesson: " + name + " (continued)" : "## Lesson: " + name;
+  a.notes = ((a.notes || "").replace(/\s+$/, "") + (a.notes && a.notes.trim() ? "\n\n" : "") + heading + "\n\n" + body.trim()).trim() + "\n";
+  a.saved_lessons[name] = msgs.length;
+  return fresh.length;
+}
+// True when every part of the lesson is already in the notes.
+export function lessonSaved(a, name) {
+  const msgs = ((a.lessons || {})[name] || []);
+  return msgs.length > 0 && ((a.saved_lessons || {})[name] || 0) >= msgs.length;
+}
+
 // Assignment work as a Markdown file you can keep, print or hand in alongside your draft.
 export function assignmentMarkdown(a) {
   const out = ["# " + a.title, ""];
@@ -1361,7 +1382,7 @@ export class QuizSession {
     const dec = this.progress.record(q, chosen, confidence, this.mode !== "review");
     const correct = chosen != null && chosen === q.answer_index;
     this.asked.push(q.id);
-    const r = {correct, chosen, answer_index: q.answer_index, explanation: q.explanation,
+    const r = {correct, chosen, answer_index: q.answer_index, explanation: q.explanation, question: q.question, choices: q.choices,
       difficulty_before: before, difficulty: dec.difficulty, change: dec.change, reexplain: dec.reexplain};
     this.results.push(r);
     this.lastWrong = correct ? null : {q, chosen};
@@ -1423,6 +1444,137 @@ export function stats(store, today) {
   }
   return {streak: streak(days, today), studiedToday: days.has(today), answeredToday, daysStudied: days.size,
     dueTotal: due.reduce((a, r) => a + r.due, 0), due};
+}
+
+// ------------------------------------------------------------- read aloud ---
+// Uses the voices built into the computer and Chrome (the Web Speech API), so it
+// needs no account, key or download. Each voice is offered as a "teacher".
+
+// Joke and sound-effect voices that macOS lists alongside the real ones.
+const NOVELTY_VOICES = /^(albert|bad news|bahh|bells|boing|bubbles|cellos|deranged|good news|hysterical|jester|junior|organ|pipe organ|princess|ralph|superstar|trinoids|whisper|wobble|zarvox|fred|kathy|grandma|grandpa|eddy|flo|reed|rocko|sandy|shelley)\b/i;
+const ACCENTS = {"en-gb": "British", "en-us": "American", "en-au": "Australian", "en-ie": "Irish", "en-in": "Indian",
+  "en-za": "South African", "en-nz": "New Zealand", "en-ca": "Canadian", "en-sg": "Singaporean", "en-scotland": "Scottish",
+  "en-gb-scotland": "Scottish", "en-gb-wls": "Welsh", "en-ng": "Nigerian", "en-ke": "Kenyan", "en-ph": "Filipino"};
+export const SPEECH_PACES = [
+  {rate: 0.85, label: "Calm (slower)"}, {rate: 1, label: "Normal"}, {rate: 1.2, label: "Quick"}, {rate: 1.45, label: "Very quick"},
+];
+
+export function voiceAccent(lang) {
+  const l = String(lang || "").toLowerCase().replace(/_/g, "-");
+  if (ACCENTS[l]) return ACCENTS[l];
+  try {
+    const name = new Intl.DisplayNames(["en"], {type: "language"}).of(l);
+    if (name && name.toLowerCase() !== l) return name;
+  } catch (e) { /* old browser */ }
+  return l || "Unknown";
+}
+
+// "Google UK English Female" -> "UK English Female"; "Daniel (Enhanced)" -> "Daniel (enhanced)".
+export function voiceDisplayName(name) {
+  return String(name || "Voice").replace(/^(Google|Microsoft)\s+/i, "").replace(/\s+Online \(Natural\)/i, " (natural)")
+    .replace(/\((Enhanced|Premium)\)/i, (m, w) => "(" + w.toLowerCase() + ")").replace(/\s+-\s+.*$/, "").trim();
+}
+
+// Turns the browser's voice list into teachers: real voices only, English first
+// (your own accent first of all), then the rest, each with a friendly label.
+export function teacherVoices(voices, opts) {
+  opts = opts || {};
+  const want = String(opts.lang || "en-GB").toLowerCase();
+  const seen = new Set(), out = [];
+  for (const v of voices || []) {
+    if (!v || !v.name || NOVELTY_VOICES.test(v.name) || seen.has(v.voiceURI || v.name)) continue;
+    const lang = String(v.lang || "").replace(/_/g, "-");
+    const english = /^en\b/i.test(lang);
+    if (!english && !opts.allLanguages) continue;
+    seen.add(v.voiceURI || v.name);
+    out.push({id: v.voiceURI || v.name, name: voiceDisplayName(v.name), lang, accent: voiceAccent(lang),
+      online: v.localService === false, label: voiceDisplayName(v.name) + " · " + voiceAccent(lang) + (v.localService === false ? " · needs internet" : "")});
+  }
+  const rank = (t) => (t.lang.toLowerCase() === want ? 0 : /^en\b/i.test(t.lang) ? 1 : 2);
+  return out.sort((a, b) => rank(a) - rank(b) || a.accent.localeCompare(b.accent) || a.name.localeCompare(b.name));
+}
+
+// Plain text for reading aloud: no Markdown symbols, links or code marks.
+export function speakableText(text) {
+  return String(text || "")
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/https?:\/\/\S+/g, "a link")
+    .replace(/^\s*#{1,6}\s*(.+?)\s*#*\s*$/gm, "$1.")
+    .replace(/^\s*>\s?/gm, "")
+    .replace(/^\s*[-*•]\s+/gm, "")
+    .replace(/^\s*(\d+)[.)]\s+/gm, "$1. ")
+    .replace(/(\*\*|__)(.+?)\1/g, "$2").replace(/(^|\W)[*_](\S(?:.*?\S)?)[*_](?=\W|$)/g, "$1$2")
+    .replace(/`([^`]*)`/g, "$1")
+    .replace(/\.\.+(?=\s|$)/g, ".")
+    .replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+// Splits text into short pieces. Chrome stops long speeches part way, and short
+// pieces also make pause, resume and changing the teacher instant.
+export function speechChunks(text, max) {
+  max = max || 220;
+  const out = [];
+  for (const para of speakableText(text).split(/\n+/)) {
+    const sentences = para.match(/[^.!?]+(?:[.!?]+["')\]]*|$)/g) || [];
+    let cur = "";
+    for (let snt of sentences) {
+      snt = snt.trim();
+      if (!snt) continue;
+      while (snt.length > max) {  // a very long sentence: break at a comma or space
+        let cut = snt.lastIndexOf(", ", max);
+        if (cut < max / 2) cut = snt.lastIndexOf(" ", max);
+        if (cut < 1) cut = max;
+        if (cur) { out.push(cur); cur = ""; }
+        out.push(snt.slice(0, cut + 1).trim());
+        snt = snt.slice(cut + 1).trim();
+      }
+      if (cur && (cur + " " + snt).length > max) { out.push(cur); cur = snt; } else cur = cur ? cur + " " + snt : snt;
+    }
+    if (cur) out.push(cur);
+  }
+  return out.filter((c) => /[a-z0-9]/i.test(c));
+}
+
+export function loadSpeech(store) {
+  const s = store.get("speech", {}) || {};
+  return {voice: s.voice || "", rate: SPEECH_PACES.some((p) => p.rate === s.rate) ? s.rate : 1, allLanguages: !!s.allLanguages};
+}
+export function saveSpeech(store, s) {
+  store.set("speech", Object.assign(loadSpeech(store), s));
+}
+
+// ------------------------------------------------------------------ themes ---
+// The colours live in themes.css; this list drives the picker in Settings.
+export const THEMES = [
+  {key: "system", label: "Match my computer", dark: null, accent: "#2563eb"},
+  {key: "light", label: "Classic light", dark: false, accent: "#2563eb", bg: "#f6f7f9"},
+  {key: "dark", label: "Classic dark", dark: true, accent: "#5b8def", bg: "#12151b"},
+  {key: "studio", label: "Studio desk", dark: true, accent: "#f59e0b", bg: "#161412"},
+  {key: "midnight", label: "Midnight", dark: true, accent: "#7c9cff", bg: "#0b1020"},
+  {key: "neon", label: "Neon club", dark: true, accent: "#ff3df2", bg: "#0d0a14"},
+  {key: "synthwave", label: "Synthwave", dark: true, accent: "#ff8a3d", bg: "#1a1033"},
+  {key: "vinyl", label: "Vinyl café", dark: false, accent: "#a0522d", bg: "#f4ece1"},
+  {key: "sepia", label: "Paper (easy reading)", dark: false, accent: "#8a5a2b", bg: "#f3ead8"},
+  {key: "forest", label: "Forest", dark: false, accent: "#2f7d4f", bg: "#eef3ee"},
+  {key: "ocean", label: "Ocean", dark: false, accent: "#0e7490", bg: "#eaf4f8"},
+  {key: "sunset", label: "Sunset", dark: false, accent: "#e4572e", bg: "#fff4ec"},
+  {key: "lavender", label: "Lavender", dark: false, accent: "#7c3aed", bg: "#f5f2fb"},
+  {key: "rose", label: "Rose", dark: false, accent: "#db2777", bg: "#fdf2f5"},
+  {key: "mint", label: "Mint", dark: false, accent: "#0f9f74", bg: "#effaf6"},
+  {key: "slate", label: "Slate", dark: true, accent: "#38bdf8", bg: "#1e2328"},
+  {key: "contrast", label: "High contrast", dark: true, accent: "#ffff00", bg: "#000000"},
+];
+export const TEXT_SIZES = [{key: "small", label: "Small"}, {key: "normal", label: "Normal"}, {key: "large", label: "Large"}, {key: "xlarge", label: "Extra large"}];
+export function loadTheme(store) {
+  const t = store.get("theme", {}) || {};
+  return {name: THEMES.some((x) => x.key === t.name) ? t.name : "system", size: TEXT_SIZES.some((x) => x.key === t.size) ? t.size : "normal"};
+}
+export function saveTheme(store, t) {
+  const next = Object.assign(loadTheme(store), t);
+  store.set("theme", next);
+  return loadTheme(store);
 }
 
 // ----------------------------------------------------- folder downloads ---

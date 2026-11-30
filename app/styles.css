@@ -93,3 +93,23 @@ label.btn { display: inline-block; margin: 0; background: var(--chip); color: va
 .folder:hover, .folder:focus-visible { border-color: var(--accent, #2563eb); }
 .folder b::before { content: "📁 "; }
 .folder .muted { font-size: 13px; }
+
+/* Lessons stay open under their concept */
+.concept { border-bottom: 1px solid var(--line); padding: 10px 0; }
+.concept:last-of-type { border-bottom: 0; }
+.concept .list-item { border-bottom: 0; padding: 0; }
+.lesson { margin-top: 10px; padding: 12px 14px; border-left: 3px solid var(--accent); background: var(--bg); border-radius: 8px; }
+.lesson .btns { margin-top: 10px; }
+
+/* Read-aloud player */
+#player { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; background: var(--card); border-top: 1px solid var(--line);
+  box-shadow: 0 -4px 16px rgba(0,0,0,.08); padding: 10px 16px; display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: center; }
+#player.hidden { display: none; }
+#player .player-title { font-weight: 600; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#player .player-ctl { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+#player .btn { padding: 6px 12px; }
+#player select { width: auto; flex: 1 1 130px; max-width: 220px; padding: 6px 8px; }
+body.playing main { padding-bottom: 120px; }
+label.check { display: flex; align-items: center; gap: 8px; font-weight: normal; margin-top: 10px; }
+label.check input { width: auto; }
+.listen-row { margin-top: 6px; }

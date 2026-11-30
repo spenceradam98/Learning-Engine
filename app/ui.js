@@ -4,7 +4,7 @@ import * as E from "./engine.js";
 const $ = (id) => document.getElementById(id);
 const LETTERS = "ABCD";
 const store = new E.Store(window.localStorage);
-let SETTINGS = E.loadSettings(store), QUIZ = null, ASSIGN = null, LESSON = null, MODELS = null, MOD = null;
+let SETTINGS = E.loadSettings(store), QUIZ = null, ASSIGN = null, MODELS = null, MOD = null;
 const assignments = new E.Assignments(store), modules = new E.Modules(store);
 // Shows "busy, trying again" while the AI client retries, so nothing looks frozen.
 function onRetry(n, total, wait) {
@@ -79,6 +79,10 @@ function needAI() {
   return true;
 }
 
+function listenTitle(el) {
+  const sec = el.closest("section"), h = el.closest(".card") && el.closest(".card").querySelector("h2, h3");
+  return (h && h.textContent.trim()) || (sec && sec.id === "tab-quiz" ? "Explanation" : "Reading aloud");
+}
 // Streams AI text into `el` as it's written. Returns the full text, or null on error.
 async function streamTo(makeIter, el, append) {
   const box = document.createElement("div");
@@ -94,6 +98,12 @@ async function streamTo(makeIter, el, append) {
     }
     box.className = "out";
     box.innerHTML = md(text);
+    if (Speech.supported && text.trim()) {
+      const b = document.createElement("button");
+      b.className = "btn secondary listen"; b.textContent = "▶ Listen";
+      b.onclick = () => Speech.play(listenTitle(el), text);
+      box.appendChild(b);
+    }
     return text;
   } catch (e) {
     box.className = "";
@@ -110,7 +120,7 @@ function showTab(name) {
   if (name === "review") loadReview();
   if (name === "generate") loadTopics();
   if (name === "assign") loadModules();
-  if (name === "settings") fillSettings();
+  if (name === "settings") { fillSettings(); fillThemes(); fillSpeech(); }
 }
 $("nav").addEventListener("click", (e) => { if (e.target.dataset.tab) showTab(e.target.dataset.tab); });
 
@@ -220,8 +230,12 @@ async function showAnswer(r) {
   let html = '<div class="note ' + (r.correct ? "good" : "bad") + '">' + (r.correct ? "Correct! " : "Not quite. ") + esc(r.explanation) + "</div>";
   if (r.change === "up") html += '<div class="note good">Three in a row. Moving up to level ' + r.difficulty + ".</div>";
   if (r.change === "down") html += '<div class="note warn">Dropping to level ' + r.difficulty + " so we can rebuild the basics.</div>";
+  if (Speech.supported) html += '<div class="btns" style="margin-top:6px"><button class="btn secondary" id="quiz-listen">▶ Listen to the answer</button></div>';
   html += '<div id="reexplain"></div>';
   out.innerHTML = html;
+  if ($("quiz-listen")) {
+    $("quiz-listen").onclick = () => Speech.play("Quiz answer", r.question + "\n\nThe answer is " + r.choices[r.answer_index] + ".\n\n" + r.explanation);
+  }
   if (r.reexplain && E.isConfigured(SETTINGS)) {
     const box = $("reexplain");
     box.innerHTML = "<h3>Let's go over this again</h3>";
@@ -467,7 +481,7 @@ function saveAssign(change) {
 }
 function openAssignment(id) {
   flushModNotes();
-  ASSIGN = assignments.get(id); LESSON = null;
+  ASSIGN = assignments.get(id);
   MOD = ASSIGN.module;
   $("mod-list-view").classList.add("hidden");
   $("mod-view").classList.add("hidden");
@@ -479,7 +493,7 @@ function openAssignment(id) {
   $("ad-title").textContent = ASSIGN.title;
   $("ad-meta").textContent = [ASSIGN.course, ASSIGN.due ? "due " + ASSIGN.due : ""].filter(Boolean).join(" · ");
   $("ad-brief-text").innerHTML = "<h3>Brief</h3>" + md(ASSIGN.brief_text) + (ASSIGN.rubric_text ? "<h3>Rubric</h3>" + md(ASSIGN.rubric_text) : "");
-  $("aw-out").innerHTML = ""; $("aq-msg").innerHTML = ""; $("ad-lesson").classList.add("hidden");
+  $("aw-out").innerHTML = ""; $("aq-msg").innerHTML = "";
   $("aw-draft").value = ASSIGN.working_draft || "";
   $("aw-notes").value = ASSIGN.notes || "";
   $("aw-draft-saved").textContent = ASSIGN.working_draft ? "saved" : "";
@@ -521,6 +535,7 @@ function autosave(textareaId, field, labelId) {
 const flushDraft = autosave("aw-draft", "working_draft", "aw-draft-saved");
 const flushNotes = autosave("aw-notes", "notes", "aw-notes-saved");
 
+// Each concept keeps its own lesson box, so opening another lesson never wipes one you're reading.
 async function loadConcepts(refresh) {
   const el = $("ad-concepts");
   if (!E.isConfigured(SETTINGS) && !(ASSIGN.concepts || []).length) {
@@ -531,52 +546,102 @@ async function loadConcepts(refresh) {
   try {
     const cs = await E.concepts(llm(), assignments, reloadAssign(), refresh);
     const lessons = ASSIGN.lessons || {};
-    el.innerHTML = cs.map((c, i) => '<div class="list-item"><div><b>' + esc(c.name) + '</b><div class="muted">' + esc(c.why) +
-      '</div></div><button class="btn secondary" data-learn="' + i + '">' + (lessons[c.name] ? "Open my lesson" : "Teach me") + "</button></div>").join("") +
+    el.innerHTML = cs.map((c, i) => '<div class="concept" data-i="' + i + '"><div class="list-item"><div><b>' + esc(c.name) + '</b><div class="muted">' + esc(c.why) +
+      '</div></div><button class="btn secondary" data-act="toggle">' + ((lessons[c.name] || []).length ? "Show my lesson" : "Teach me") + "</button></div>" +
+      '<div class="lesson hidden"></div></div>').join("") +
       '<div class="btns"><button class="btn secondary" id="ad-reconcepts">Re-analyse the brief</button></div>';
     $("ad-reconcepts").onclick = () => { if (!needAI()) loadConcepts(true); };
   } catch (e) { note(el, "bad", e.message); }
 }
-function renderLesson(name, msgs) {
-  const out = $("ad-lesson-out");
-  out.innerHTML = "<h3>" + esc(name) + "</h3>" + msgs.map((m) => m.role === "user" ? '<div class="me">' + esc(m.content) + "</div>" : '<div class="out">' + md(m.content) + "</div>").join("");
+function conceptBox(i) { return $("ad-concepts").querySelector('.concept[data-i="' + i + '"]'); }
+function lessonHtml(msgs) {
+  return msgs.map((m) => m.role === "user" ? '<div class="me">' + esc(m.content) + "</div>" : '<div class="out">' + md(m.content) + "</div>").join("");
+}
+// Draws one lesson with its buttons. `streaming` leaves room for text still arriving.
+function renderLesson(i) {
+  const box = conceptBox(i), c = ASSIGN.concepts[i], msgs = (ASSIGN.lessons || {})[c.name] || [];
+  const saved = E.lessonSaved(ASSIGN, c.name), partly = ((ASSIGN.saved_lessons || {})[c.name] || 0) > 0;
+  const lesson = box.querySelector(".lesson");
+  lesson.innerHTML = '<div class="chat lesson-body">' + lessonHtml(msgs) + "</div>" +
+    '<div class="row"><div><input class="follow" placeholder="Ask a follow-up question..."></div>' +
+    '<div style="flex:0 0 auto"><button class="btn secondary" data-act="ask">Ask</button></div></div>' +
+    '<div class="btns"><button class="btn" data-act="save"' + (saved ? " disabled" : "") + ">" +
+    (saved ? "✓ Saved in my notes" : partly ? "Add the new part to my notes" : "Save to my notes") + "</button>" +
+    '<button class="btn secondary" data-act="listen">▶ Listen</button>' +
+    '<button class="btn secondary" data-act="again">Teach me again</button></div><div class="lesson-msg"></div>';
+  box.querySelector('[data-act="toggle"]').textContent = "Hide lesson";
 }
 $("ad-concepts").addEventListener("click", async (e) => {
-  const i = e.target.dataset.learn;
-  if (i === undefined) return;
-  const c = ASSIGN.concepts[+i], saved = (ASSIGN.lessons || {})[c.name];
-  LESSON = {concept: +i, name: c.name};
-  $("ad-lesson").classList.remove("hidden");
-  if (saved && saved.length && !e.target.dataset.fresh) {
-    renderLesson(c.name, saved);
-    $("ad-lesson-out").insertAdjacentHTML("beforeend", '<div class="btns"><button class="btn secondary" data-learn="' + i + '" data-fresh="1" id="ad-fresh">Teach me again from scratch</button></div>');
-    $("ad-fresh").onclick = (ev) => { ev.stopPropagation(); teach(+i); };
-    return;
+  const btn = e.target.closest("[data-act]"), box = e.target.closest(".concept");
+  if (!btn || !box || !ASSIGN) return;
+  const i = +box.dataset.i, c = ASSIGN.concepts[i], lesson = box.querySelector(".lesson");
+  const act = btn.dataset.act, has = ((reloadAssign().lessons || {})[c.name] || []).length > 0;
+  if (act === "toggle") {
+    if (!lesson.classList.contains("hidden")) {
+      lesson.classList.add("hidden");
+      btn.textContent = has ? "Show my lesson" : "Teach me";
+      return;
+    }
+    lesson.classList.remove("hidden");
+    if (has) renderLesson(i); else teach(i);
+  } else if (act === "again") {
+    if (!E.lessonSaved(ASSIGN, c.name) && !confirm("Teach this again from scratch? The current lesson isn't in your notes yet, so it will be replaced. (Click Cancel, then Save to my notes, to keep it.)")) return;
+    teach(i);
+  } else if (act === "save") {
+    saveLessonToNotes(i);
+  } else if (act === "listen") {
+    const msgs = (ASSIGN.lessons || {})[c.name] || [];
+    Speech.play(c.name, [c.name].concat(msgs.map((m) => (m.role === "user" ? "You asked: " : "") + m.content)).join("\n\n"));
+  } else if (act === "show") {
+    renderLesson(i);
+  } else if (act === "ask") {
+    askFollowup(i);
   }
-  teach(+i);
 });
+$("ad-concepts").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && e.target.classList.contains("follow")) askFollowup(+e.target.closest(".concept").dataset.i);
+});
+function saveLessonToNotes(i) {
+  flushNotes();  // keep anything typed in the notes box a moment ago
+  const c = ASSIGN.concepts[i];
+  let added = 0;
+  saveAssign((a) => { added = E.lessonToNotes(a, c.name); });
+  $("aw-notes").value = ASSIGN.notes || "";
+  $("aw-notes-saved").textContent = "saved";
+  renderLesson(i);
+  const msg = conceptBox(i).querySelector(".lesson-msg");
+  msg.innerHTML = '<div class="note good">' + (added ? "Saved to this assignment's notes. " : "Already in your notes. ") +
+    '<button class="btn secondary" data-go-notes="1">Open my notes</button></div>';
+  msg.querySelector("[data-go-notes]").onclick = () => showSub("notes");
+}
 async function teach(i) {
   if (needAI()) return;
-  const c = ASSIGN.concepts[i], out = $("ad-lesson-out");
-  LESSON = {concept: i, name: c.name};
-  out.innerHTML = "<h3>" + esc(c.name) + "</h3>";
-  const text = await streamTo(() => llm().stream(E.prompts.learn(ASSIGN, c), {temperature: 0.6, maxTokens: 600}), out, true);
-  if (text) saveAssign((a) => { a.lessons = a.lessons || {}; a.lessons[c.name] = [{role: "assistant", content: text}]; });
+  const c = ASSIGN.concepts[i], box = conceptBox(i), lesson = box.querySelector(".lesson");
+  lesson.classList.remove("hidden");
+  box.querySelector('[data-act="toggle"]').textContent = "Hide lesson";
+  lesson.innerHTML = '<div class="chat lesson-body"></div>';
+  const text = await streamTo(() => llm().stream(E.prompts.learn(ASSIGN, c), {temperature: 0.6, maxTokens: 600}), lesson.querySelector(".lesson-body"), true);
+  if (text) {
+    saveAssign((a) => { a.lessons = a.lessons || {}; a.lessons[c.name] = [{role: "assistant", content: text}]; a.saved_lessons = a.saved_lessons || {}; a.saved_lessons[c.name] = 0; });
+    renderLesson(i);
+  } else if (((ASSIGN.lessons || {})[c.name] || []).length) {
+    lesson.insertAdjacentHTML("beforeend", '<div class="btns"><button class="btn secondary" data-act="show">Show my saved lesson</button></div>');
+  }
 }
-async function askFollowup() {
-  const q = $("ad-follow").value.trim();
-  if (!q || !LESSON || needAI()) return;
-  $("ad-follow").value = "";
-  const out = $("ad-lesson-out"), c = ASSIGN.concepts[LESSON.concept];
-  const history = ((ASSIGN.lessons || {})[c.name] || []).slice();
+async function askFollowup(i) {
+  const box = conceptBox(i), input = box.querySelector(".follow");
+  const q = input ? input.value.trim() : "";
+  if (!q || needAI()) return;
+  input.value = "";
+  const c = ASSIGN.concepts[i], out = box.querySelector(".lesson-body");
+  const history = ((reloadAssign().lessons || {})[c.name] || []).slice();
   out.insertAdjacentHTML("beforeend", '<div class="me">' + esc(q) + "</div>");
-  busy($("ad-follow-go"), true);
+  box.querySelectorAll("button").forEach((b) => busy(b, true));
   const text = await streamTo(() => llm().stream(E.prompts.followup(ASSIGN, c, history, q), {temperature: 0.6, maxTokens: 450}), out, true);
   if (text) saveAssign((a) => { a.lessons = a.lessons || {}; a.lessons[c.name] = history.concat([{role: "user", content: q}, {role: "assistant", content: text}]); });
-  busy($("ad-follow-go"), false);
+  box.querySelectorAll("button").forEach((b) => busy(b, false));
+  if (text) renderLesson(i);
 }
-$("ad-follow-go").onclick = askFollowup;
-$("ad-follow").addEventListener("keydown", (e) => { if (e.key === "Enter") askFollowup(); });
 
 async function coach(btn, messages, maxTokens, after) {
   if (needAI()) return;
@@ -632,7 +697,7 @@ $("ad-delete").onclick = () => {
 };
 function showSub(name) {
   document.querySelectorAll("#ad-nav button").forEach((b) => b.classList.toggle("active", b.dataset.sub === name));
-  ["learn", "write", "aquiz", "brief"].forEach((s) => $("ad-" + s).classList.toggle("hidden", s !== name));
+  ["learn", "notes", "write", "aquiz", "brief"].forEach((s) => $("ad-" + s).classList.toggle("hidden", s !== name));
 }
 $("ad-nav").addEventListener("click", (e) => { if (e.target.dataset.sub) showSub(e.target.dataset.sub); });
 
@@ -879,11 +944,151 @@ window.addEventListener("storage", (e) => {
   if (e.key === "le:settings") { SETTINGS = E.loadSettings(store); showStatus(); }
 });
 
+// ------------------------------------------------------------------ themes ---
+function applyTheme(t) {
+  const root = document.documentElement;
+  if (t.name === "system") root.removeAttribute("data-theme"); else root.setAttribute("data-theme", t.name);
+  if (t.size === "normal") root.removeAttribute("data-size"); else root.setAttribute("data-size", t.size);
+  const th = E.THEMES.find((x) => x.key === t.name);
+  document.querySelector('meta[name="theme-color"]').setAttribute("content", th && th.bg ? th.bg : "#2563eb");
+}
+function fillThemes() {
+  const cur = E.loadTheme(store);
+  $("themes").innerHTML = E.THEMES.map((t) => '<button class="theme-swatch' + (t.key === "system" ? " system" : "") + (t.key === cur.name ? " on" : "") + '"' +
+    (t.key === "system" ? "" : ' data-theme="' + t.key + '"') + ' data-pick="' + t.key + '" role="radio" aria-checked="' + (t.key === cur.name) + '">' +
+    '<span class="mini"><span class="dot" style="background:' + (t.key === "system" ? "#2563eb" : "var(--accent)") + '"></span><span class="bar"></span></span>' +
+    "<span>" + esc(t.label) + "</span></button>").join("");
+  $("text-size").innerHTML = E.TEXT_SIZES.map((x) => '<option value="' + x.key + '">' + esc(x.label) + "</option>").join("");
+  $("text-size").value = cur.size;
+}
+$("themes").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-pick]");
+  if (!b) return;
+  applyTheme(E.saveTheme(store, {name: b.dataset.pick}));
+  fillThemes();
+});
+$("text-size").onchange = () => applyTheme(E.saveTheme(store, {size: $("text-size").value}));
+window.addEventListener("storage", (e) => { if (e.key === "le:theme") applyTheme(E.loadTheme(store)); });
+
+// ------------------------------------------------------------- read aloud ---
+// Reads text in short pieces with the chosen teacher voice. Pausing remembers the
+// piece you were on, so resume, skip and changing the teacher all work instantly.
+const Speech = (() => {
+  const synth = window.speechSynthesis;
+  const supported = !!(synth && window.SpeechSynthesisUtterance);
+  let chunks = [], idx = 0, playing = false, token = 0, voices = [];
+  function allVoices() { return supported ? synth.getVoices() : []; }
+  function teachers() {
+    const sp = E.loadSpeech(store);
+    return E.teacherVoices(allVoices(), {lang: navigator.language || "en-GB", allLanguages: sp.allLanguages});
+  }
+  function currentVoice() {
+    const sp = E.loadSpeech(store), list = allVoices();
+    return list.find((v) => (v.voiceURI || v.name) === sp.voice) || null;
+  }
+  function fillSelect(sel, withAccentGroups) {
+    const list = teachers(), sp = E.loadSpeech(store);
+    if (!list.length) { sel.innerHTML = '<option value="">Default voice</option>'; return list; }
+    if (withAccentGroups) {
+      const groups = {};
+      list.forEach((t) => (groups[t.accent] = groups[t.accent] || []).push(t));
+      sel.innerHTML = Object.entries(groups).map(([acc, ts]) => '<optgroup label="' + esc(acc) + '">' +
+        ts.map((t) => '<option value="' + esc(t.id) + '">' + esc(t.name + (t.online ? " (needs internet)" : "")) + "</option>").join("") + "</optgroup>").join("");
+    } else {
+      sel.innerHTML = list.map((t) => '<option value="' + esc(t.id) + '">' + esc(t.label) + "</option>").join("");
+    }
+    sel.value = list.some((t) => t.id === sp.voice) ? sp.voice : list[0].id;
+    return list;
+  }
+  function fillRate(sel) {
+    sel.innerHTML = E.SPEECH_PACES.map((p) => '<option value="' + p.rate + '">' + esc(p.label) + "</option>").join("");
+    sel.value = String(E.loadSpeech(store).rate);
+  }
+  function show() {
+    const on = chunks.length > 0;
+    $("player").classList.toggle("hidden", !on);
+    document.body.classList.toggle("playing", on);
+    $("pl-toggle").textContent = playing ? "Pause" : idx >= chunks.length ? "Play again" : "Resume";
+    $("pl-pos").textContent = on ? "(" + Math.min(idx + 1, chunks.length) + "/" + chunks.length + ")" : "";
+  }
+  function speakFrom(i) {
+    const my = ++token;
+    synth.cancel();
+    idx = Math.max(0, Math.min(i, chunks.length));
+    if (idx >= chunks.length) { playing = false; show(); return; }
+    playing = true; show();
+    const u = new SpeechSynthesisUtterance(chunks[idx]);
+    const v = currentVoice();
+    if (v) { u.voice = v; u.lang = v.lang; }
+    u.rate = E.loadSpeech(store).rate;
+    u.onend = () => { if (my === token && playing) speakFrom(idx + 1); };
+    u.onerror = (e) => {
+      if (my !== token || e.error === "interrupted" || e.error === "canceled") return;
+      playing = false; show();
+      $("pl-pos").textContent = "Couldn't read this aloud (" + (e.error || "error") + "). Try another teacher.";
+    };
+    synth.speak(u);
+  }
+  const api = {
+    supported,
+    play(title, text) {
+      if (!supported) { showBanner("warn", "This browser can't read aloud. Use Chrome, Edge or Safari."); return; }
+      chunks = E.speechChunks(text);
+      if (!chunks.length) { showBanner("warn", "There's nothing to read yet."); return; }
+      $("pl-title").textContent = title || "Reading aloud";
+      fillSelect($("pl-voice"), false); fillRate($("pl-rate"));
+      speakFrom(0);
+    },
+    pause() { token++; playing = false; synth.cancel(); show(); },
+    toggle() { if (playing) api.pause(); else speakFrom(idx >= chunks.length ? 0 : idx); },
+    skip(n) { if (chunks.length) speakFrom(idx + n); },
+    stop() { token++; playing = false; synth.cancel(); chunks = []; idx = 0; show(); },
+    restartPiece() { if (playing) speakFrom(idx); },
+    fillSelect, fillRate, teachers,
+  };
+  if (supported && "onvoiceschanged" in synth) synth.addEventListener("voiceschanged", () => { if (!$("tab-settings").classList.contains("hidden")) fillSpeech(); });
+  return api;
+})();
+$("pl-toggle").onclick = () => Speech.toggle();
+$("pl-stop").onclick = () => Speech.stop();
+$("pl-next").onclick = () => Speech.skip(1);
+$("pl-back").onclick = () => Speech.skip(-1);
+$("pl-voice").onchange = () => { E.saveSpeech(store, {voice: $("pl-voice").value}); Speech.restartPiece(); };
+$("pl-rate").onchange = () => { E.saveSpeech(store, {rate: +$("pl-rate").value}); Speech.restartPiece(); };
+window.addEventListener("pagehide", () => Speech.stop());
+
+function fillSpeech() {
+  $("sp-unsupported").classList.toggle("hidden", Speech.supported);
+  $("sp-controls").classList.toggle("hidden", !Speech.supported);
+  if (!Speech.supported) return;
+  $("sp-all").checked = E.loadSpeech(store).allLanguages;
+  const list = Speech.fillSelect($("sp-voice"), true);
+  Speech.fillRate($("sp-rate"));
+  const accents = new Set(list.map((t) => t.accent));
+  $("sp-count").textContent = list.length ? list.length + " teacher voices on this computer, in " + accents.size + (accents.size === 1 ? " accent or language." : " accents and languages.")
+    : "Loading voices... If none appear, your computer may not have any installed (see below).";
+}
+$("sp-voice").onchange = () => E.saveSpeech(store, {voice: $("sp-voice").value});
+$("sp-rate").onchange = () => E.saveSpeech(store, {rate: +$("sp-rate").value});
+$("sp-all").onchange = () => { E.saveSpeech(store, {allLanguages: $("sp-all").checked}); fillSpeech(); };
+$("sp-preview").onclick = () => {
+  E.saveSpeech(store, {voice: $("sp-voice").value});
+  const t = Speech.teachers().find((x) => x.id === $("sp-voice").value);
+  Speech.play("Teacher preview", "Hi, I'm " + (t ? t.name.replace(/\s*\(.*\)$/, "") : "your teacher") +
+    ". I can read your lessons, notes and feedback aloud, so you can listen while you're on the go.");
+};
+// Listen buttons that read a fixed part of the page.
+$("aw-notes-listen").onclick = () => { flushNotes(); Speech.play("My notes: " + ASSIGN.title, $("aw-notes").value); };
+$("ad-brief-listen").onclick = () => Speech.play("Brief: " + ASSIGN.title, ASSIGN.brief_text + (ASSIGN.rubric_text ? "\n\nMarking criteria.\n" + ASSIGN.rubric_text : ""));
+$("mv-notes-listen").onclick = () => { const m = modules.get(MOD); Speech.play("Notes: " + m.name, [m.description, m.notes, $("mv-notes").value].filter(Boolean).join("\n\n")); };
+
 // ------------------------------------------------------------------ start ---
 if ("serviceWorker" in navigator && location.protocol !== "file:") {
   navigator.serviceWorker.register("sw.js").catch(() => {});
 }
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+applyTheme(E.loadTheme(store));
+if (!Speech.supported) document.querySelectorAll(".listen").forEach((b) => b.classList.add("hidden"));
 showStatus();
 loadToday();
 loadTopics();

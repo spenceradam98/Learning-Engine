@@ -14,6 +14,8 @@
 <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
 <link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="themes.css">
+<script src="theme-boot.js"></script>
 </head>
 <body>
 <header>
@@ -151,6 +153,7 @@
       </div>
       <div class="card">
         <h2>My notes for this module <span class="saved-at" id="mv-notes-saved"></span></h2>
+        <div class="btns" style="margin-top:0"><button class="btn secondary listen" id="mv-notes-listen">▶ Listen to my notes</button></div>
         <textarea id="mv-notes" style="min-height:110px" placeholder="Class notes, links, things to revise. Saves automatically."></textarea>
       </div>
     </div>
@@ -162,6 +165,7 @@
         <p class="muted" id="ad-meta"></p>
         <nav id="ad-nav" style="margin:8px 0 0">
           <button data-sub="learn" class="active">Learn</button>
+          <button data-sub="notes">My notes</button>
           <button data-sub="write">Writing coach</button>
           <button data-sub="aquiz">Quiz</button>
           <button data-sub="brief">Brief</button>
@@ -169,13 +173,14 @@
       </div>
       <div class="card" id="ad-learn">
         <h3 style="margin-top:0">Key concepts for this assignment</h3>
+        <p class="muted">Open as many lessons as you like: each one stays under its concept. Click <b>Save to my notes</b> to keep a lesson in this assignment's notes.</p>
         <div id="ad-concepts"></div>
-        <div id="ad-lesson" class="hidden">
-          <div id="ad-lesson-out" class="out chat"></div>
-          <div class="row"><div><input id="ad-follow" placeholder="Ask a follow-up question..."></div>
-            <div style="flex:0 0 auto"><button class="btn" id="ad-follow-go">Ask</button></div></div>
-          <p class="muted">Lessons and follow-ups are saved with this assignment.</p>
-        </div>
+      </div>
+      <div class="card hidden" id="ad-notes">
+        <h3 style="margin-top:0">My notes <span class="saved-at" id="aw-notes-saved"></span></h3>
+        <p class="muted">Your notes for this assignment. Lessons you save from the Learn tab are added here, and you can edit them. Saves automatically.</p>
+        <div class="btns" style="margin-top:0"><button class="btn secondary listen" id="aw-notes-listen">▶ Listen to my notes</button></div>
+        <textarea id="aw-notes" style="min-height:320px" placeholder="Anything you want to remember: sources, ideas, questions for your teacher. Saves automatically."></textarea>
       </div>
       <div class="card hidden" id="ad-write">
         <p class="note warn">Coaching only: this helps you plan, get unstuck and improve your own writing. It won't write the assignment for you.</p>
@@ -187,8 +192,6 @@
         <div class="row"><div><input id="aw-stuck" placeholder="Which part, and what have you tried?"></div>
           <div style="flex:0 0 auto"><button class="btn secondary" id="aw-hint">Get hints</button></div></div>
         <div id="aw-out" class="out" style="margin-top:16px"></div>
-        <h3>My notes <span class="saved-at" id="aw-notes-saved"></span></h3>
-        <textarea id="aw-notes" style="min-height:90px" placeholder="Anything you want to remember: sources, ideas, questions for your teacher. Saves automatically."></textarea>
         <h3>Saved</h3><div id="aw-saved" class="muted"></div>
       </div>
       <div class="card hidden" id="ad-aquiz">
@@ -197,7 +200,9 @@
           <button class="btn secondary" id="aq-gen">Make 5 questions first</button></div>
         <div id="aq-msg"></div>
       </div>
-      <div class="card hidden" id="ad-brief"><div id="ad-brief-text" class="out"></div>
+      <div class="card hidden" id="ad-brief">
+        <div class="btns" style="margin-top:0"><button class="btn secondary listen" id="ad-brief-listen">▶ Listen to the brief</button></div>
+        <div id="ad-brief-text" class="out"></div>
         <div class="row" style="align-items:flex-end;margin-top:12px">
           <div><label for="ad-move">Folder (module)</label><select id="ad-move"></select></div>
           <div style="flex:0 0 auto"><button class="btn secondary" id="ad-move-go">Move</button></div></div>
@@ -240,6 +245,28 @@
         <div id="adv-msg"></div>
       </details>
     </div>
+    <div class="card" id="theme-card">
+      <h2>Look: choose a theme</h2>
+      <p class="muted">Pick the colours you like. It's saved in this browser.</p>
+      <div id="themes" class="themes" role="radiogroup" aria-label="Themes"></div>
+      <div class="row" style="margin-top:12px"><div style="flex:0 1 220px"><label for="text-size">Text size</label><select id="text-size"></select></div></div>
+    </div>
+    <div class="card" id="speech-card">
+      <h2>Listen: choose your teacher</h2>
+      <p class="muted">Lessons, notes, briefs, feedback and quiz answers have a <b>▶ Listen</b> button, so you can listen while you do something else. It uses the voices already on your computer: no account, no setup, free.</p>
+      <div id="sp-unsupported" class="note warn hidden">This browser can't read aloud. Use Chrome, Edge or Safari.</div>
+      <div id="sp-controls">
+        <div class="row">
+          <div><label for="sp-voice">Teacher's voice</label><select id="sp-voice"></select></div>
+          <div style="flex:0 1 200px"><label for="sp-rate">Speed</label><select id="sp-rate"></select></div>
+        </div>
+        <label class="check"><input type="checkbox" id="sp-all"> Also show voices in other languages</label>
+        <div class="btns"><button class="btn secondary" id="sp-preview">▶ Hear this teacher</button></div>
+        <p class="muted" id="sp-count"></p>
+        <details><summary class="muted">Want more voices?</summary>
+          <p class="muted">On a Mac: Apple menu > System Preferences > Accessibility > Spoken Content > System Voice > Customize. Tick the voices you like (the "Enhanced" ones sound most natural), let them download, then restart Chrome. On Windows: Settings > Time &amp; Language > Speech > Add voices. Voices marked "needs internet" come with Chrome and work only when you're online.</p></details>
+      </div>
+    </div>
     <div class="card">
       <h2>Your work</h2>
       <p>Everything you do is saved automatically in this browser on this computer: your progress, question banks, assignments, drafts, notes and lessons.</p>
@@ -268,6 +295,18 @@
     <p class="muted" id="version"></p>
   </section>
 </main>
+<!-- Read-aloud player: keeps playing while you move around the app -->
+<div id="player" class="hidden" role="region" aria-label="Read aloud">
+  <div class="player-title"><span aria-hidden="true">🎧</span> <span id="pl-title"></span> <span class="muted" id="pl-pos"></span></div>
+  <div class="player-ctl">
+    <button class="btn secondary" id="pl-back" title="Back a bit" aria-label="Back a bit">⏮</button>
+    <button class="btn" id="pl-toggle">Pause</button>
+    <button class="btn secondary" id="pl-next" title="Skip ahead" aria-label="Skip ahead">⏭</button>
+    <button class="btn secondary" id="pl-stop">Stop</button>
+    <select id="pl-voice" aria-label="Teacher"></select>
+    <select id="pl-rate" aria-label="Speed"></select>
+  </div>
+</div>
 <script type="module" src="ui.js"></script>
 </body>
 </html>
