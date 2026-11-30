@@ -492,10 +492,12 @@ test("teacher voices skip joke voices and put English and your accent first", ()
 
 test("read-aloud settings are remembered", () => {
   const st = new E.Store();
-  assert.deepEqual(E.loadSpeech(st), {voice: "", rate: 1, allLanguages: false});
+  assert.deepEqual(E.loadSpeech(st), {voice: "", rate: 1, allLanguages: false, mode: "teach"});
   E.saveSpeech(st, {voice: "d", rate: 1.2});
   E.saveSpeech(st, {allLanguages: true});
-  assert.deepEqual(E.loadSpeech(st), {voice: "d", rate: 1.2, allLanguages: true});
+  assert.deepEqual(E.loadSpeech(st), {voice: "d", rate: 1.2, allLanguages: true, mode: "teach"});
+  E.saveSpeech(st, {mode: "read"});
+  assert.equal(E.loadSpeech(st).mode, "read");
   E.saveSpeech(st, {rate: 9});
   assert.equal(E.loadSpeech(st).rate, 1);
 });
@@ -547,4 +549,78 @@ test("quiz results carry the question so it can be saved", async () => {
   const r = s.answer(1, 2);
   assert.equal(r.id, "a"); assert.equal(r.question, "Question a about things?"); assert.deepEqual(r.choices, ["a", "b", "c", "d"]);
   assert.equal(E.quizToNotes(store, "midi", r).added, true);
+});
+
+// ------------------------------------------------- teaching it aloud ---
+
+test("reading as written still pauses and stresses like a teacher", () => {
+  const plan = E.speechPlan("# Gain staging\n\nSet the **gain** first. Then the fader.\n- Aim for -18 dBFS\n\nNext part.\n[pause]\nDone.");
+  assert.deepEqual(plan.map((p) => [p.text, p.key]), [["Gain staging.", true], ["Set the gain first.", true], ["Then the fader.", false],
+    ["Aim for -18 decibels full scale", false], ["Next part.", false], ["Done.", false]]);
+  assert.equal(plan[0].pause, E.PAUSES.para);       // heading, then a paragraph break
+  assert.equal(plan[1].pause, E.PAUSES.key);        // after a key point
+  assert.equal(plan[3].pause, E.PAUSES.para);       // list item, then a blank line
+  assert.equal(plan[4].pause, E.PAUSES.think);      // [pause] gives time to think
+});
+
+test("symbols and short forms are said as words", () => {
+  assert.equal(E.spokenWords("At 1 kHz, e.g. a 3 dB cut & 10 ms delay -> 50% wet"),
+    "At 1 kilohertz, for example, a 3 decibels cut and 10 milliseconds delay, then 50 percent wet");
+});
+
+test("the AI's spoken script becomes segments as each line arrives", () => {
+  const r = new E.ScriptReader();
+  assert.deepEqual(r.push("So, let's talk about gain.\nKEY: Gain sets the input lev").map((x) => x.text), ["So, let's talk about gain."]);
+  const two = r.push("el.\n\n[pause]\n**KEY:** Too much gain clips.\nWhy");
+  assert.deepEqual(two.map((x) => [x.text, x.key]), [["Gain sets the input level.", true], ["Too much gain clips.", true]]);
+  assert.equal(two[0].pause, E.PAUSES.think);
+  assert.deepEqual(r.end().map((x) => x.text), ["Why"]);
+  const msgs = E.prompts.spokenLesson("Gain", "text", 2, 3)[1].content;
+  assert.match(msgs, /part 2 of 3, so carry on/);
+  assert.match(msgs, /KEY:/);
+});
+
+test("long text is prepared in parts and prepared lessons are remembered", () => {
+  const paras = Array.from({length: 10}, (_, i) => "Paragraph " + i + " " + "x".repeat(900));
+  const parts = E.scriptSections(paras.join("\n\n"), 3500);
+  assert.ok(parts.length >= 3 && parts.every((p) => p.length <= 5250));
+  assert.equal(parts.join("\n\n"), paras.join("\n\n"));
+  const st = new E.Store();
+  assert.equal(E.cachedScript(st, "T", "body"), null);
+  E.cacheScript(st, "T", "body", [{text: "Hi.", key: false, pause: 0}]);
+  assert.deepEqual(E.cachedScript(st, "T", "body"), [{text: "Hi.", key: false, pause: 0}]);
+  assert.equal(E.cachedScript(st, "T", "body changed"), null);
+  for (let i = 0; i < 30; i++) E.cacheScript(st, "T", "b" + i, []);
+  assert.equal(Object.keys(st.get("spoken")).length, 25);
+});
+
+// ---------------------------------------------------- interactive lessons ---
+
+const step = (n, extra) => Object.assign({teach: "Step " + n + " teaches one idea with a concrete studio example here.", question: "What does step " + n + " say?",
+  choices: ["one", "two", "three", "four"], answer_index: 1, explanation: "Because."}, extra);
+
+test("interactive lessons are checked, and broken steps are dropped", () => {
+  const out = E.validateLessonSteps({steps: [step(1), step(2, {choices: ["a", "a", "b", "c"]}), step(3, {answer: "C", answer_index: undefined}), step(4, {teach: "short"})], recap: "Recap."});
+  assert.equal(out.steps.length, 2);
+  assert.equal(out.steps[1].answer_index, 2);
+  assert.throws(() => E.validateLessonSteps({steps: [step(1)]}), /at least 2/);
+});
+
+test("an interactive lesson asks quick questions between steps", async () => {
+  const llm = {chatJson: async (msgs, schema, validate) => {
+    assert.match(msgs[1].content, /3 to 5 short steps/);
+    return validate({steps: [step(1), step(2), step(3)], recap: "Gain first, then faders."});
+  }};
+  const m = await E.lessonSteps(llm, {title: "Gig", brief_text: "Brief.", rubric_text: ""}, {name: "Gain", why: "levels"});
+  assert.equal(m.shown, 1);
+  assert.deepEqual(m.answers, {});
+  assert.match(m.content, /### Step 1[\s\S]*\*\*Quick check:\*\* What does step 1 say\?[\s\S]*Answer: two\. Because\.[\s\S]*### Recap/);
+  const listen = E.lessonListenText(m);
+  assert.match(listen, /Quick question\. What does step 2 say\?\nOption A, one\.[\s\S]*\[pause\]\nThe answer is two/);
+  const plan = E.speechPlan(listen);
+  assert.ok(plan.some((p) => p.pause === E.PAUSES.think));
+  // Saved to notes like any lesson.
+  const a = {lessons: {Gain: [m]}};
+  assert.equal(E.lessonToNotes(a, "Gain"), 1);
+  assert.match(a.notes, /## Lesson: Gain\n\n### Step 1/);
 });

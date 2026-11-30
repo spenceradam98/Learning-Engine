@@ -261,6 +261,11 @@
           <div style="flex:0 1 200px"><label for="sp-rate">Speed</label><select id="sp-rate"></select></div>
         </div>
         <label class="check"><input type="checkbox" id="sp-all"> Also show voices in other languages</label>
+        <div id="sp-modes" role="radiogroup" aria-label="How your teacher reads" style="margin-top:12px">
+          <b>How should your teacher read?</b>
+          <label class="check"><input type="radio" name="sp-mode" value="teach"> <span><b>Teach it</b> (recommended): the AI reads it through first and turns it into a spoken lesson, with natural pauses, the key points stressed and a short recap. Starts after a few seconds (longer on the free shared AI).</span></label>
+          <label class="check"><input type="radio" name="sp-mode" value="read"> <span><b>Read it as written</b>: starts straight away, with pauses at headings and lists and the <b>bold</b> points stressed. Used automatically when no AI is available.</span></label>
+        </div>
         <div class="btns"><button class="btn secondary" id="sp-preview">▶ Hear this teacher</button></div>
         <p class="muted" id="sp-count"></p>
         <details><summary class="muted">Want more voices?</summary>
@@ -298,6 +303,8 @@
 <!-- Read-aloud player: keeps playing while you move around the app -->
 <div id="player" class="hidden" role="region" aria-label="Read aloud">
   <div class="player-title"><span aria-hidden="true">🎧</span> <span id="pl-title"></span> <span class="muted" id="pl-pos"></span></div>
+  <div id="pl-caption" class="player-caption" aria-live="polite"></div>
+  <button class="btn secondary hidden" id="pl-plain">Read it as written now</button>
   <div class="player-ctl">
     <button class="btn secondary" id="pl-back" title="Back a bit" aria-label="Back a bit">⏮</button>
     <button class="btn" id="pl-toggle">Pause</button>
