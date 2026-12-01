@@ -18,4 +18,4 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
-      - run: node --test tests/js/engine.test.mjs
+      - run: node --test tests/js/engine.test.mjs tests/js/media.test.mjs

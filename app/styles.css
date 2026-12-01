@@ -174,6 +174,59 @@ button.linkish { background: none; border: 0; padding: 0; font: inherit; color: 
 .ta-state.done { background: var(--good-bg); color: var(--good); }
 .ta-state.failed { background: var(--bad-bg); color: var(--bad); }
 
+/* Writing coach: written work or presentation */
+.seg { display: inline-flex; gap: 2px; padding: 3px; background: var(--chip); border-radius: 10px; margin: 4px 0 4px; }
+.seg button { padding: 6px 14px; }
+.seg button.active { background: var(--card); }
+.need { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; }
+.need .muted { font-style: italic; }
+
+/* Pictures (figures) */
+.drop { border: 2px dashed var(--line); border-radius: 12px; padding: 16px; text-align: center; color: var(--muted); background: var(--bg); }
+.drop.over, .drop:focus { border-color: var(--accent); outline: none; color: var(--text); }
+.figs { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+.fig { display: flex; gap: 12px; align-items: flex-start; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
+.fig img, .fig .fig-missing { width: 150px; max-height: 110px; object-fit: contain; flex: 0 0 auto; border-radius: 6px; background: var(--card); }
+.fig .fig-missing { font-size: 12px; color: var(--muted); padding: 8px; }
+.fig-body { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.fig-ctl { display: flex; flex-wrap: wrap; gap: 4px; }
+.fig-ctl button { background: var(--chip); border: 0; color: var(--text); font: inherit; font-size: 14px; cursor: pointer; padding: 4px 10px; border-radius: 6px; }
+.fig-ctl button:disabled { opacity: .35; cursor: default; }
+.muted-pill { color: var(--muted); }
+@media (max-width: 560px) { .fig { flex-direction: column; } .fig img { width: 100%; max-height: 200px; } }
+
+/* Slide editor */
+.deck { display: flex; flex-direction: column; gap: 14px; margin-top: 12px; }
+.dslide { display: grid; grid-template-columns: minmax(0, 300px) minmax(0, 1fr); gap: 14px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); }
+.dslide-prev { cursor: pointer; align-self: start; }
+.dslide-prev .slide { box-shadow: 0 1px 4px rgba(0,0,0,.15); border: 1px solid var(--line); }
+.dslide-edit label { margin-top: 6px; }
+.dslide-edit .fig-ctl { margin-top: 10px; }
+.pic-row { align-items: center; }
+.pic-btns { margin-top: 0; }
+.pic-btns .btn { padding: 7px 12px; font-size: 14px; }
+.credit { margin: 4px 0 0; font-size: 12px; }
+.pic-search { margin-top: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
+.ps-results { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 6px; margin-top: 8px; }
+.ps-hit { padding: 0; border: 2px solid transparent; border-radius: 8px; background: var(--chip); cursor: pointer; aspect-ratio: 4 / 3; overflow: hidden; }
+.ps-hit:hover, .ps-hit:focus-visible { border-color: var(--accent); }
+.ps-hit.busy { opacity: .5; cursor: progress; }
+.ps-hit img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.ps-else { font-size: 13px; line-height: 1.7; }
+.ps-else a { color: var(--accent); white-space: nowrap; }
+@media (max-width: 640px) { .dslide { grid-template-columns: minmax(0, 1fr); } }
+.print-frame { position: fixed; width: 0; height: 0; border: 0; right: 0; bottom: 0; }
+
+/* Presenting */
+#show { position: fixed; inset: 0; z-index: 50; background: #000; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+#show.hidden { display: none; }
+#show-stage { width: min(100vw, calc((100vh - 52px) * 16 / 9)); cursor: pointer; }
+#show-stage .slide { border-radius: 0; }
+#show-notes { position: absolute; left: 0; right: 0; bottom: 46px; max-height: 30vh; overflow: auto; background: rgba(20,24,32,.92); color: #e6e9ef; padding: 12px 18px; font-size: 18px; line-height: 1.45; }
+#show-bar { position: absolute; bottom: 8px; display: flex; gap: 8px; align-items: center; color: #98a2b3; font-size: 14px; }
+#show-bar button { background: rgba(255,255,255,.1); color: #e6e9ef; border: 0; border-radius: 8px; padding: 6px 12px; font: inherit; cursor: pointer; }
+body.showing { overflow: hidden; }
+
 /* Topics inside a module: one tab each */
 .topic-tabs { margin: 12px 0 0; border-bottom: 1px solid var(--line); padding-bottom: 6px; }
 .topic-tabs button { border: 1px solid transparent; }
