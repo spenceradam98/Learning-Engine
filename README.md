@@ -182,6 +182,20 @@ Open the **Modules** tab. Each module is a folder with its own questions, progre
 - **Listen:** lessons, notes, briefs, AI feedback and quiz answers have a **▶ Listen** button. A player at the bottom keeps going while you move around the app, with pause, skip, a teacher picker and speed. Choose your teacher's voice and speed in **Settings > Listen**. In **Teach it** mode (the default), the AI first reads the text through and turns it into a spoken lesson. It adds natural pauses, stresses the key points (said a little slower) and ends with a short recap. Speaking starts as soon as the first lines are ready, and a lesson you've heard before starts straight away. **Read it as written** starts immediately, still pausing at headings and lists and stressing bold points, and it's used automatically when no AI is available. It uses the voices already on your computer and in Chrome: free, no account, no setup. To get more voices on a Mac, go to System Preferences > Accessibility > Spoken Content > System Voice > Customize.
 - **Themes:** pick one of 16 themes (light, dark, Studio desk, Neon club, Synthwave, Vinyl café, Paper, High contrast and more) and a text size in **Settings > Look**.
 
+## To-do lists from the brief
+
+Open an assignment and go to its **To-do list** tab.
+
+- **Make my to-do list from the brief**: the AI reads the brief (and rubric) and makes one task for each criterion or requirement, in a sensible order, ending with checking and handing in.
+- **Apps the brief requires get their own task.** If the brief says to use Padlet, Chrome Music Lab (Song Maker and so on), BandLab, Soundtrap, MuseScore, Noteflight, Google Classroom or similar, the list says what to do there, with the app's name as a tag. The app also lists every app the brief mentions at the top, and adds a task for any the AI missed.
+- **Tick tasks off** as you go. The tab shows how many are done, for example "To-do list (3/8)".
+- **Edit it:** click a task's text to change it, use ↑ ↓ to reorder, ✕ to delete, and type in the box to add your own. **Remove ticked tasks** tidies up.
+- **Update from the brief** makes the list again. Tasks you've ticked, added or edited are always kept; only untouched AI tasks are replaced.
+- If the AI isn't working, **Make a basic list without the AI** turns the brief's own bullet and numbered points into tasks.
+- The list is saved with the assignment, goes into backups, and is in **Download my work for this assignment**. **▶ Listen** reads out what's still to do.
+
+The app doesn't open your Padlet boards; it reminds you what the brief says to do on them.
+
 ## Assignments: coaching, not ghost-writing
 
 The writing coach is built to help you write **your own** assignment. It explains concepts, suggests a structure as headings with guiding questions, gives hints when you're stuck, and gives feedback on your draft against the brief and rubric. It's instructed never to write paragraphs of the assignment for you or rewrite your text.
