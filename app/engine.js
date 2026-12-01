@@ -4,7 +4,7 @@
 // This mirrors the Python engine in ../engine (same data format), so backups
 // move between the two.
 
-export const APP_VERSION = "2.5.0";
+export const APP_VERSION = "2.6.0";
 
 // ---------------------------------------------------------------- settings ---
 
@@ -1397,6 +1397,7 @@ export function assignmentMarkdown(a) {
   out.push("## Brief", "", a.brief_text, "");
   if (a.rubric_text) out.push("## Rubric", "", a.rubric_text, "");
   if ((a.todos || []).length) out.push("## To-do list", "", todoMarkdown(a), "");
+  out.push(...resourcesMarkdown(assignmentResources(a)));
   if (a.notes) out.push("## My notes", "", a.notes, "");
   if (a.working_draft) out.push("## My current draft", "", a.working_draft, "");
   if (a.outline) out.push("## Plan (from the writing coach)", "", a.outline, "");
@@ -1563,6 +1564,221 @@ function validClass(d) {
     id: d.id.slice(0, 40), title: String(d.title || "Class slides").slice(0, 200), source: /^https:\/\//i.test(String(d.source || "")) ? String(d.source) : "",
     slides: d.slides.filter((x) => x && typeof x === "object").slice(0, MAX_SLIDES).map((x) => ({text: String(x.text || ""), remarks: String(x.remarks || "")})),
     notes: String(d.notes || ""), notes_made: String(d.notes_made || ""), created_at: d.created_at || nowIso(), updated_at: d.updated_at || nowIso()} : null;
+}
+
+// ------------------------------------------------------ videos and links ---
+// Recommended lessons for a module, an assignment and each to-do task. The AI
+// never writes video addresses (it can make up ones that don't exist). It only
+// suggests what to search for, and the app turns that into search links on
+// YouTube and other sites, so every link opens real, current results. Links you
+// save yourself are kept exactly as you typed them. With an optional YouTube
+// key, the app can also list actual videos straight from YouTube's own search.
+const enc = encodeURIComponent;
+export const SEARCH_SITES = [
+  {key: "youtube", label: "YouTube", url: (q) => "https://www.youtube.com/results?search_query=" + enc(q)},
+  {key: "wikipedia", label: "Wikipedia", url: (q) => "https://en.wikipedia.org/w/index.php?search=" + enc(q)},
+  {key: "khan", label: "Khan Academy", url: (q) => "https://www.khanacademy.org/search?page_search_query=" + enc(q)},
+  {key: "scholar", label: "Google Scholar", url: (q) => "https://scholar.google.com/scholar?q=" + enc(q)},
+];
+// YouTube gets the full search (with "explained", "tutorial"...); the other sites get the plain topic.
+export function searchLinks(topic) {
+  const q = clean(topic.query || topic.title, 150), t = clean(topic.title || topic.query, 150);
+  if (!q) return [];
+  return SEARCH_SITES.map((s) => ({site: s.key, label: s.label, url: s.url(s.key === "youtube" ? q : t)}));
+}
+export function youtubeSearchUrl(query) { return SEARCH_SITES[0].url(clean(query, 150)); }
+const shortName = (m) => String((m && m.name) || "").replace(/\s*\(.*\)\s*$/, "").trim();
+const noUrls = (s) => clean(String(s || "").replace(/\bhttps?:\/\/\S+|\bwww\.\S+/gi, " ").replace(/["“”]/g, ""), 150);
+
+export function defaultModuleTopics(m) {
+  const name = shortName(m);
+  return (m.subtopics || []).slice(0, 10).map((s) => ({title: s,
+    query: (s.toLowerCase().includes(name.toLowerCase()) ? s : name + " " + s) + " explained", why: ""}));
+}
+export function defaultAssignmentTopics(a, m) {
+  const out = (a.concepts || []).map((c) => ({title: c.name, query: c.name + " explained", why: c.why || ""}));
+  for (const tool of detectTools([a.brief_text, a.rubric_text].join("\n"))) out.push({title: "Using " + tool, query: "how to use " + tool + " tutorial", why: "The brief asks you to use " + tool + "."});
+  return (a.concepts || []).length ? out : out.concat(defaultModuleTopics(m || {subtopics: []}));
+}
+// What to search for to get help with one to-do task. The AI's search is used
+// while the task still reads as it did; otherwise it's built from the task itself.
+export function taskQuery(t) {
+  if (t.query && t.query_for === t.text) return t.query;
+  if (/^(check (your|the) work against|hand (it )?in|submit)\b/i.test(t.text)) return "";  // nothing to learn for these
+  const words = String(t.text).replace(/\(.*?\)/g, " ").replace(/[^\w\s'-]/g, " ").split(/\s+/).filter(Boolean).slice(0, 10);
+  if (!words.length) return "";
+  let q = "how to " + words.join(" ").replace(/^\w/, (c) => c.toLowerCase());
+  if (t.tool && !q.toLowerCase().includes(t.tool.toLowerCase())) q += " " + t.tool;
+  return clean(q, 150);
+}
+
+function resOf(o) {
+  const r = o && o.resources && typeof o.resources === "object" ? o.resources : {};
+  return {topics: Array.isArray(r.topics) ? r.topics : [], links: Array.isArray(r.links) ? r.links : [], made_at: r.made_at || ""};
+}
+export function moduleResources(m) {
+  const r = resOf(m);
+  return {topics: r.topics.length ? r.topics : defaultModuleTopics(m), links: r.links, ai: !!r.topics.length, made_at: r.made_at};
+}
+export function assignmentResources(a, m) {
+  const r = resOf(a);
+  return {topics: r.topics.length ? r.topics : defaultAssignmentTopics(a, m), links: r.links, ai: !!r.topics.length, made_at: r.made_at};
+}
+// owner is {kind: "module" | "assignment", id}. Applies change(resources, owner) and saves.
+function editResources(store, owner, change) {
+  const box = owner.kind === "module" ? new Modules(store) : new Assignments(store);
+  const o = box.get(owner.id), r = resOf(o);
+  const out = change(r, o);
+  o.resources = r;
+  box.save(o);
+  return out;
+}
+export function resetResourceTopics(store, owner) { editResources(store, owner, (r) => { r.topics = []; r.made_at = ""; }); }
+
+const RES_TOPIC = {type: "object", properties: {title: {type: "string"}, query: {type: "string"}, why: {type: "string"}}, required: ["title", "query"]};
+const RES_SCHEMA = {type: "object", properties: {topics: {type: "array", minItems: 3, maxItems: 10, items: RES_TOPIC},
+  tasks: {type: "array", items: {type: "object", properties: {n: {type: "integer"}, query: {type: "string"}}, required: ["n", "query"]}}},
+  required: ["topics"]};
+export function validateResourceTopics(obj) {
+  const items = obj && !Array.isArray(obj) ? obj.topics : obj;
+  if (!Array.isArray(items)) throw new Error("expected a list of topics");
+  const topics = [], seen = new Set();
+  for (const it of items) {
+    if (!it || typeof it !== "object") continue;
+    const title = noUrls(it.title || it.name), query = noUrls(it.query || it.search || title);
+    if (title.length < 3 || query.length < 3 || seen.has(todoKey(query))) continue;
+    seen.add(todoKey(query));
+    topics.push({title: title.slice(0, 100), query, why: noUrls(it.why || it.reason).slice(0, 200)});
+  }
+  if (topics.length < 2) throw new Error("need at least 2 topics");
+  const tasks = (obj && Array.isArray(obj.tasks) ? obj.tasks : []).map((t) => ({n: parseInt(t && t.n, 10), query: noUrls(t && t.query)}))
+    .filter((t) => t.n > 0 && t.query.length >= 3);
+  return {topics: topics.slice(0, 10), tasks};
+}
+const RES_RULES = "Rules:\n- Do NOT write any links, web addresses or video titles: you can't check them. Give search queries only.\n" +
+  "- Each query is what to type into YouTube to find a good free lesson: specific (name the exact skill, technique, software, genre or idea), " +
+  "3-10 words, often ending in a word like explained, tutorial, for beginners or step by step.\n" +
+  "- \"title\" is the topic in a few words; \"why\" is one short sentence on how it helps with this course.\n";
+prompts.moduleResources = function (m, asgs) {
+  const parts = ["A college music student is studying the module \"" + m.name + "\"."];
+  if (m.description) parts.push("Description: " + m.description);
+  if ((m.subtopics || []).length) parts.push("Subtopics: " + m.subtopics.join("; "));
+  if (m.notes) parts.push('Course notes:\n"""\n' + trim(m.notes, 1500) + '\n"""');
+  const classes = moduleClasses(m).map((d) => d.title);
+  if (classes.length) parts.push("Classes so far: " + classes.slice(-10).join("; "));
+  for (const a of asgs.slice(0, 5)) parts.push("Assignment \"" + a.title + "\":\n\"\"\"\n" + trim(a.brief_text, 600) + '\n"""');
+  parts.push("Suggest 6-8 topics to look up for video lessons and reading that would help most with this module" +
+    (asgs.length ? " and especially with its assignments" : "") + ".\n" + RES_RULES +
+    'Reply ONLY with JSON like: {"topics": [{"title": "Gain staging", "query": "gain staging live sound explained", "why": "You set mixer levels in the practical."}]}');
+  return [{role: "system", content: "You recommend study resources to college students. You reply only with JSON."}, {role: "user", content: parts.join("\n")}];
+};
+prompts.assignmentResources = function (a, m, tasks) {
+  let text = prompts.brief(a) + (m ? "Module: " + m.name + "\n" : "");
+  if ((a.concepts || []).length) text += "Key concepts: " + a.concepts.map((c) => c.name).join("; ") + "\n";
+  if (tasks.length) text += "The student's to-do list:\n" + tasks.map((t, i) => (i + 1) + ". " + t.text + (t.tool ? " (using " + t.tool + ")" : "")).join("\n") + "\n";
+  text += "\nSuggest 4-8 topics to look up for video lessons and reading that would help the student do THIS assignment well, following what the brief asks for.\n" + RES_RULES +
+    (tasks.length ? "- Also give one YouTube search query for each to-do task, to find a lesson that shows how to do that task (for an app task, how to do it in that app). \"n\" is the task's number.\n" : "") +
+    'Reply ONLY with JSON like: {"topics": [{"title": "Writing a reflective evaluation", "query": "how to write a reflective evaluation music project", "why": "The brief asks for a 500-word reflection."}]' +
+    (tasks.length ? ', "tasks": [{"n": 1, "query": "how to compose a 16 bar melody tutorial"}]' : "") + "}";
+  return [{role: "system", content: "You recommend study resources to college students. You reply only with JSON."}, {role: "user", content: text}];
+};
+export async function suggestModuleResources(llm, store, key) {
+  const m = new Modules(store).get(key), asgs = new Assignments(store).list(key);
+  const res = await llm.chatJson(prompts.moduleResources(m, asgs), RES_SCHEMA, validateResourceTopics, {temperature: 0.3, maxTokens: 900});
+  editResources(store, {kind: "module", id: key}, (r) => { r.topics = res.topics; r.made_at = nowIso(); });
+  return res.topics;
+}
+// Topics for the assignment, plus a search for each task still to do.
+export async function suggestAssignmentResources(llm, store, id) {
+  const a = new Assignments(store).get(id), mods = new Modules(store), m = mods.has(a.module) ? mods.get(a.module) : null;
+  const tasks = (a.todos || []).filter((t) => !t.done).slice(0, 25);
+  const res = await llm.chatJson(prompts.assignmentResources(a, m, tasks), RES_SCHEMA, validateResourceTopics, {temperature: 0.3, maxTokens: 1500});
+  let matched = 0;
+  editResources(store, {kind: "assignment", id}, (r, fresh) => {
+    r.topics = res.topics; r.made_at = nowIso();
+    for (const {n, query} of res.tasks) {
+      const want = tasks[n - 1], t = want && (fresh.todos || []).find((x) => x.id === want.id);
+      if (t) { t.query = query; t.query_for = t.text; matched++; }
+    }
+  });
+  return {topics: res.topics, tasks: matched};
+}
+
+// Links you save yourself.
+export function cleanLinkUrl(u) {
+  let s = String(u || "").trim();
+  if (!s) throw new Error("Paste the link's web address.");
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(s)) s = "https://" + s;
+  let url;
+  try { url = new URL(s); } catch (e) { throw new Error("That doesn't look like a web address."); }
+  if (!/^https?:$/.test(url.protocol) || !url.hostname.includes(".")) throw new Error("That doesn't look like a web address. It should start with https://");
+  return url.href;
+}
+export function linkHost(u) { try { return new URL(u).hostname.replace(/^www\./, ""); } catch (e) { return ""; } }
+function linkFields(f) {
+  const url = cleanLinkUrl(f.url);
+  return {url, title: clean(f.title, 200) || linkHost(url), note: String(f.note || "").trim().slice(0, 1000)};
+}
+const newLinkId = () => "l" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+export const linkOps = {
+  add(store, owner, f) {
+    const l = Object.assign({id: newLinkId()}, linkFields(f), {added_at: nowIso()});
+    editResources(store, owner, (r) => {
+      if (r.links.some((x) => x.url === l.url)) throw new Error("You've already saved that link here.");
+      r.links.push(l);
+    });
+    return l;
+  },
+  update(store, owner, id, f) {
+    const fields = linkFields(f);
+    return editResources(store, owner, (r) => {
+      const l = r.links.find((x) => x.id === id);
+      if (!l) throw new Error("That link no longer exists.");
+      return Object.assign(l, fields);
+    });
+  },
+  remove(store, owner, id) { editResources(store, owner, (r) => { r.links = r.links.filter((x) => x.id !== id); }); },
+};
+function validResources(r) {
+  if (!r || typeof r !== "object") return undefined;
+  const topics = (Array.isArray(r.topics) ? r.topics : []).filter((t) => t && typeof t === "object").slice(0, 10)
+    .map((t) => ({title: noUrls(t.title).slice(0, 100), query: noUrls(t.query), why: noUrls(t.why).slice(0, 200)})).filter((t) => t.title && t.query);
+  const links = [];
+  for (const l of (Array.isArray(r.links) ? r.links : []).slice(0, 200)) {
+    try { links.push(Object.assign({id: typeof l.id === "string" ? l.id.slice(0, 40) : newLinkId()}, linkFields(l), {added_at: l.added_at || nowIso()})); } catch (e) { /* skip bad links */ }
+  }
+  return {topics, links, made_at: topics.length ? String(r.made_at || "") : ""};
+}
+function resourcesMarkdown(res) {
+  const out = [];
+  if (res.links.length) out.push("## My saved links", "", ...res.links.map((l) => "- " + l.title + ": " + l.url + (l.note ? " (" + l.note.replace(/\s+/g, " ") + ")" : "")), "");
+  if (res.topics.length) out.push("## Recommended searches", "", ...res.topics.map((t) => "- " + t.title + ": " + youtubeSearchUrl(t.query)), "");
+  return out;
+}
+
+// YouTube's own search, with your free YouTube Data API key. Optional.
+export function loadYouTubeKey(store) { return String((store.get("youtube", {}) || {}).apiKey || ""); }
+export function saveYouTubeKey(store, k) { k = String(k || "").trim(); if (k) store.set("youtube", {apiKey: k}); else store.remove("youtube"); }
+const ENTITIES = {"&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'", "&apos;": "'"};
+const unescapeHtml = (s) => String(s || "").replace(/&(amp|lt|gt|quot|apos|#39);/g, (e) => ENTITIES[e]);
+export async function youtubeVideos(apiKey, query, fetchFn) {
+  fetchFn = fetchFn || ((...a) => fetch(...a));
+  const url = "https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&maxResults=5&safeSearch=strict&videoEmbeddable=any&q=" +
+    enc(clean(query, 150)) + "&key=" + enc(apiKey);
+  let r, data = null;
+  try { r = await fetchFn(url); } catch (e) { throw new Error("Couldn't reach YouTube. Check your internet connection."); }
+  try { data = await r.json(); } catch (e) { data = null; }
+  if (!r.ok) {
+    const reason = String((data && data.error && data.error.errors && data.error.errors[0] && data.error.errors[0].reason) || "");
+    if (/quota|rateLimit/i.test(reason)) throw new Error("Your YouTube key has used up today's free searches. It resets tomorrow. The search links still work.");
+    if (r.status === 400 || r.status === 403) throw new Error("YouTube didn't accept your key. Check it in Settings, and that the YouTube Data API v3 is turned on for it.");
+    throw new Error("YouTube search didn't work (error " + r.status + "). The search links still work.");
+  }
+  return ((data && data.items) || []).map((it) => {
+    const id = it && it.id && it.id.videoId, s = (it && it.snippet) || {};
+    return /^[\w-]{11}$/.test(id || "") ? {id, url: "https://www.youtube.com/watch?v=" + id, title: unescapeHtml(s.title) || "YouTube video",
+      channel: unescapeHtml(s.channelTitle), year: String(s.publishedAt || "").slice(0, 4)} : null;
+  }).filter(Boolean);
 }
 
 // Screenshots: sorted by file name, which for Mac screenshots is the order you took them.
@@ -2244,6 +2460,7 @@ export function moduleText(m) {
   out.push("## Subtopics", "", ...(m.subtopics || []).map((x) => "- " + x), "");
   if (m.notes) out.push("## Course notes", "", m.notes, "");
   if (m.my_notes) out.push("## My notes", "", m.my_notes, "");
+  out.push(...resourcesMarkdown(moduleResources(m)));
   return out.join("\n");
 }
 
@@ -2310,6 +2527,7 @@ export function importBackup(store, data) {
   const all = store.get("assignments", {}) || {};
   for (const [id, a] of Object.entries(data.assignments || {})) {
     if (!SAFE_KEY.test(id) || !a || typeof a !== "object" || a.id !== id || !a.title || !a.brief_text) continue;
+    if (a.resources !== undefined) { const res = validResources(a.resources); if (res) a.resources = res; else delete a.resources; }
     all[id] = a; counts.assignments++;
   }
   store.set("assignments", all);
@@ -2321,6 +2539,8 @@ export function importBackup(store, data) {
     have[k] = {key: k, name: String(m.name).trim().slice(0, 120), description: String(m.description || "").slice(0, 500),
       notes: String(m.notes || ""), my_notes: String(m.my_notes || ""), subtopics: cleanSubtopics(m.subtopics || []),
       classes: (Array.isArray(m.classes) ? m.classes : []).map(validClass).filter(Boolean), created_at: m.created_at || nowIso()};
+    const res = validResources(m.resources);
+    if (res) have[k].resources = res;
     counts.modules++;
   }
   // Banks, and assignment folders from the terminal version, that have no module yet get one.

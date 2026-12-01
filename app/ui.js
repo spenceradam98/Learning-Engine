@@ -414,6 +414,7 @@ function openModule(key) {
     '</div></div><button class="btn secondary" data-open="' + esc(a.id) + '">Open</button></div>').join("")
     : '<p class="muted">No assignments in this module yet. Add one and paste in the brief.</p>';
   resetClasses();
+  modRes.render();
 }
 $("mv-back").onclick = () => loadModules();
 $("mv-quiz").onclick = () => startQuiz(MOD);
@@ -530,6 +531,7 @@ function openAssignment(id) {
   renderSaved();
   $("td-msg").innerHTML = ""; $("td-new").value = ""; $("td-basic").classList.add("hidden");
   renderTodos();
+  asgRes.render();
   showSub("learn");
   loadConcepts(false);
 }
@@ -578,7 +580,8 @@ async function loadConcepts(refresh) {
     const cs = await E.concepts(llm(), assignments, reloadAssign(), refresh);
     const lessons = ASSIGN.lessons || {};
     el.innerHTML = cs.map((c, i) => '<div class="concept" data-i="' + i + '"><div class="list-item"><div><b>' + esc(c.name) + '</b><div class="muted">' + esc(c.why) +
-      '</div></div><button class="btn secondary" data-act="toggle">' + ((lessons[c.name] || []).length ? "Show my lesson" : "Teach me") + "</button></div>" +
+      '</div></div><div class="btns" style="margin-top:0;flex:0 0 auto">' + ext(E.youtubeSearchUrl(c.name + " explained"), "▶ Videos", "btn secondary") +
+      '<button class="btn secondary" data-act="toggle">' + ((lessons[c.name] || []).length ? "Show my lesson" : "Teach me") + "</button></div></div>" +
       '<div class="lesson hidden"></div></div>').join("") +
       '<div class="btns"><button class="btn secondary" id="ad-reconcepts">Re-analyse the brief</button></div>';
     $("ad-reconcepts").onclick = () => { if (!needAI()) loadConcepts(true); };
@@ -796,8 +799,9 @@ function renderTodos() {
     '<li class="todo' + (t.done ? " done" : "") + '" data-id="' + esc(t.id) + '">' +
     '<input type="checkbox" data-act="tick" aria-label="Done"' + (t.done ? " checked" : "") + ">" +
     '<div class="todo-body"><div class="todo-text" data-act="edit" title="Click to edit">' + esc(t.text) + "</div>" +
-    ((t.tool || t.criterion) ? '<div class="todo-meta">' + (t.tool ? '<span class="tool">' + esc(t.tool) + "</span>" : "") +
-      (t.criterion ? "<span>From the brief: " + esc(t.criterion) + "</span>" : "") + "</div>" : "") + "</div>" +
+    '<div class="todo-meta">' + (t.tool ? '<span class="tool">' + esc(t.tool) + "</span>" : "") +
+      (t.criterion ? "<span>From the brief: " + esc(t.criterion) + "</span>" : "") +
+      (!t.done && E.taskQuery(t) ? ext(E.youtubeSearchUrl(E.taskQuery(t)), "▶ Find a lesson", "find-lesson") : "") + "</div></div>" +
     '<div class="todo-ctl"><button data-act="up" title="Move up" aria-label="Move up"' + (i ? "" : " disabled") + ">↑</button>" +
     '<button data-act="down" title="Move down" aria-label="Move down"' + (i < list.length - 1 ? "" : " disabled") + ">↓</button>" +
     '<button data-act="del" title="Delete" aria-label="Delete">✕</button></div></li>').join("")
@@ -880,7 +884,7 @@ $("td-listen").onclick = () => {
 
 function showSub(name) {
   document.querySelectorAll("#ad-nav button").forEach((b) => b.classList.toggle("active", b.dataset.sub === name));
-  ["learn", "todo", "notes", "write", "aquiz", "brief"].forEach((s) => $("ad-" + s).classList.toggle("hidden", s !== name));
+  ["learn", "todo", "res", "notes", "write", "aquiz", "brief"].forEach((s) => $("ad-" + s).classList.toggle("hidden", s !== name));
 }
 $("ad-nav").addEventListener("click", (e) => { if (e.target.dataset.sub) showSub(e.target.dataset.sub); });
 
@@ -1032,6 +1036,135 @@ function resetClasses() {
   renderClasses();
 }
 
+// ------------------------------------------------------- videos and links ---
+// One box shows a module's or an assignment's recommended searches and saved
+// links. The searches are links to YouTube's (and others') search pages, so they
+// always open real results. With a YouTube key, "Show top videos" lists actual
+// videos from YouTube's own search.
+const safeHref = (u) => (/^https?:\/\//i.test(String(u || "")) ? String(u) : "#");
+const ext = (u, text, cls) => '<a href="' + esc(safeHref(u)) + '" target="_blank" rel="noopener noreferrer"' + (cls ? ' class="' + cls + '"' : "") + ">" + text + "</a>";
+const VIDEO_CACHE = new Map();
+function resBox(el, getOwner) {
+  const st = {editing: null};
+  const owner = () => getOwner();
+  const data = () => {
+    const o = owner();
+    if (o.kind === "module") return {res: E.moduleResources(modules.get(o.id)), from: "this module's subtopics"};
+    const a = assignments.get(o.id), m = modules.has(a.module) ? modules.get(a.module) : null;
+    return {res: E.assignmentResources(a, m), from: (a.concepts || []).length ? "this assignment's key concepts" : "the module's subtopics"};
+  };
+  const msg = (kind, text) => note(el.querySelector('[data-role="msg"]'), kind, text);
+  function render(keepMsg) {
+    const o = owner(), {res, from} = data(), hasKey = !!E.loadYouTubeKey(store);
+    const oldMsg = keepMsg ? el.querySelector('[data-role="msg"]').innerHTML : "";
+    const about = o.kind === "module" ? "your notes, classes and assignment briefs" : "the brief, its rubric and your to-do list";
+    el.innerHTML =
+      '<p class="muted">' + (res.ai ? "Suggested by the AI from " + about + "." : "Made from " + esc(from) + ". Click <b>Suggest with AI</b> to tailor them to " + about + ".") +
+      " Each one is a search, so it opens real, up-to-date results: pick a good video and save it below.</p>" +
+      '<div class="btns" style="margin-top:0"><button class="btn" data-act="suggest">' + (res.ai ? "Suggest again with AI" : "Suggest with AI") + "</button>" +
+      (res.ai ? '<button class="btn secondary" data-act="reset">Back to the basic list</button>' : "") + "</div>" +
+      '<div data-role="msg">' + oldMsg + "</div>" +
+      (res.topics.length ? res.topics.map((t, i) => {
+        const links = E.searchLinks(t);
+        return '<div class="res-topic" data-i="' + i + '"><div class="list-item"><div><b>' + esc(t.title) + "</b>" + (t.why ? '<div class="muted">' + esc(t.why) + "</div>" : "") +
+          "</div>" + ext(links[0].url, "▶ YouTube", "btn small") + "</div>" +
+          '<div class="res-more">Also search: ' + links.slice(1).map((l) => ext(l.url, esc(l.label))).join(" · ") +
+          (hasKey ? ' · <button class="linkish" data-act="videos">Show top videos</button>' : "") + "</div>" +
+          '<div class="res-videos"></div></div>';
+      }).join("") : '<p class="muted">Add some subtopics to this module (Edit module) or click Suggest with AI.</p>') +
+      (hasKey ? "" : '<p class="muted res-tip">Want actual videos listed here instead of just searches? Add a free YouTube key in Settings (optional).</p>') +
+      '<h3>My saved links</h3><div class="res-links">' + (res.links.length ? res.links.map((l) =>
+        '<div class="list-item" data-id="' + esc(l.id) + '"><div class="res-link">' + ext(l.url, esc(l.title) + " ↗") + '<div class="muted">' + esc(E.linkHost(l.url)) +
+        (l.note ? " · " + esc(l.note) : "") + '</div></div><div class="btns" style="margin-top:0"><button class="btn secondary" data-act="edit-link">Edit</button>' +
+        '<button class="btn secondary" data-act="del-link">Delete</button></div></div>').join("")
+        : '<p class="muted">Nothing saved yet. Found a good video or page? Save it here so it stays with this ' + o.kind + ".</p>") + "</div>" +
+      '<details class="slides-box res-form"' + (st.editing ? " open" : "") + '><summary><b>' + (st.editing ? "Edit this link" : "＋ Save a link") +
+      '</b> <span class="muted">(a video, article or website)</span></summary>' +
+      '<label>Web address</label><input data-f="url" type="url" placeholder="https://www.youtube.com/watch?v=...">' +
+      '<label>Title (optional)</label><input data-f="title" placeholder="e.g. Gain staging in 5 minutes">' +
+      '<label>Note (optional)</label><textarea data-f="note" style="min-height:60px" placeholder="Why it\'s useful, or the part to watch"></textarea>' +
+      '<div class="btns"><button class="btn" data-act="save-link">' + (st.editing ? "Save changes" : "Save link") + '</button>' +
+      (st.editing ? '<button class="btn secondary" data-act="cancel-link">Cancel</button>' : "") + '</div><div data-role="form-msg"></div></details>';
+    if (st.editing) {
+      const l = res.links.find((x) => x.id === st.editing);
+      if (!l) { st.editing = null; return render(keepMsg); }
+      for (const f of ["url", "title", "note"]) el.querySelector('[data-f="' + f + '"]').value = l[f] || "";
+    }
+  }
+  async function showVideos(i, btn) {
+    const t = data().res.topics[i], box = el.querySelector('.res-topic[data-i="' + i + '"] .res-videos');
+    if (!t || !box) return;
+    if (box.innerHTML) { box.innerHTML = ""; btn.textContent = "Show top videos"; return; }
+    busy(btn, true);
+    thinking(box);
+    try {
+      let vids = VIDEO_CACHE.get(t.query);
+      if (!vids) { vids = await E.youtubeVideos(E.loadYouTubeKey(store), t.query); VIDEO_CACHE.set(t.query, vids); }
+      box.innerHTML = vids.length ? '<p class="muted">Top results from YouTube\'s search:</p>' + vids.map((v) =>
+        '<div class="list-item res-video"><div>' + ext(v.url, esc(v.title) + " ↗") + '<div class="muted">' + esc([v.channel, v.year].filter(Boolean).join(" · ")) +
+        '</div></div><button class="btn secondary" data-act="save-video" data-url="' + esc(v.url) + '" data-title="' + esc(v.title) + '">Save</button></div>').join("")
+        : '<p class="muted">YouTube found nothing for this. Try the search link instead.</p>';
+      btn.textContent = "Hide videos";
+    } catch (e) { note(box, "bad", e.message); }
+    busy(btn, false);
+  }
+  el.addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-act]");
+    if (!b || !el.contains(b)) return;
+    const act = b.dataset.act, o = owner();
+    try {
+      if (act === "suggest") {
+        if (needAI()) return;
+        busy(b, true);
+        thinking(el.querySelector('[data-role="msg"]'));
+        try {
+          if (o.kind === "module") {
+            await E.suggestModuleResources(llm(), store, o.id);
+            render(); msg("good", "Here are searches picked for this module. They open real YouTube results.");
+          } else {
+            const r = await E.suggestAssignmentResources(llm(), store, o.id);
+            reloadAssign(); renderTodos(); render();
+            msg("good", "Here are searches picked for this brief." + (r.tasks ? " Each task on your to-do list now has its own ▶ Find a lesson link too." : ""));
+          }
+        } finally { onRetry(0); busy(b, false); }
+      } else if (act === "reset") {
+        E.resetResourceTopics(store, o); if (o.kind === "assignment") reloadAssign(); render();
+      } else if (act === "videos") await showVideos(+b.closest(".res-topic").dataset.i, b);
+      else if (act === "save-video") {
+        E.linkOps.add(store, o, {url: b.dataset.url, title: b.dataset.title});
+        if (o.kind === "assignment") reloadAssign();
+        b.textContent = "Saved"; b.disabled = true;
+        const fresh = data().res;
+        // keep any open video lists while the saved links refresh
+        const keepVideos = Array.from(el.querySelectorAll(".res-videos")).map((x) => x.innerHTML);
+        render(true);
+        el.querySelectorAll(".res-videos").forEach((x, i) => { x.innerHTML = keepVideos[i] || ""; });
+        el.querySelectorAll('[data-act="save-video"]').forEach((x) => { if (fresh.links.some((l) => l.url === x.dataset.url)) { x.textContent = "Saved"; x.disabled = true; } });
+        el.querySelectorAll('.res-topic').forEach((x) => { const v = x.querySelector(".res-videos"), btn = x.querySelector('[data-act="videos"]'); if (v.innerHTML && btn) btn.textContent = "Hide videos"; });
+      } else if (act === "save-link") {
+        const f = {};
+        for (const k of ["url", "title", "note"]) f[k] = el.querySelector('[data-f="' + k + '"]').value;
+        try {
+          if (st.editing) E.linkOps.update(store, o, st.editing, f); else E.linkOps.add(store, o, f);
+        } catch (err) { note(el.querySelector('[data-role="form-msg"]'), "warn", err.message); return; }
+        const was = st.editing; st.editing = null;
+        if (o.kind === "assignment") reloadAssign();
+        render(); msg("good", was ? "Link updated." : "Link saved.");
+      } else if (act === "cancel-link") { st.editing = null; render(); }
+      else if (act === "edit-link") { st.editing = b.closest("[data-id]").dataset.id; render(); el.querySelector(".res-form").scrollIntoView({block: "nearest"}); el.querySelector('[data-f="url"]').focus(); }
+      else if (act === "del-link") {
+        if (!confirm("Delete this saved link?")) return;
+        E.linkOps.remove(store, o, b.closest("[data-id]").dataset.id);
+        if (o.kind === "assignment") reloadAssign();
+        st.editing = null; render();
+      }
+    } catch (err) { msg("bad", err.message); }
+  });
+  return {render: () => { st.editing = null; render(); }};
+}
+const modRes = resBox($("mv-res"), () => ({kind: "module", id: MOD}));
+const asgRes = resBox($("ad-res-body"), () => ({kind: "assignment", id: ASSIGN.id}));
+
 // --------------------------------------------------------------- settings ---
 const KEYLESS = ["auto", "chrome", "pollinations", "webllm"];
 const AI_TEXT = {
@@ -1110,6 +1243,7 @@ function fillSettings() {
   refreshAIStatus();
   onProvider(true);
   fillBackupInfo();
+  fillYouTube();
 }
 function currentForm() {
   const k = $("set-provider").value, p = E.PROVIDERS[k], saved = E.loadSettings(store, k);
@@ -1205,6 +1339,26 @@ $("set-forget").onclick = () => {
   fillSettings();
   note($("adv-msg"), "good", "Key removed from this browser." + (was === k ? " Switched to Automatic (no setup)." : ""));
 };
+
+// Optional YouTube key, for listing actual videos under each search.
+function fillYouTube() {
+  const k = E.loadYouTubeKey(store);
+  $("yt-key").value = ""; $("yt-key").placeholder = k ? "Saved (ends in " + k.slice(-4) + ")" : "Paste your key";
+  $("yt-forget").classList.toggle("hidden", !k);
+}
+$("yt-save").onclick = async () => {
+  const k = $("yt-key").value.trim();
+  if (!k) { note($("yt-msg"), "warn", "Paste your key first."); return; }
+  const btn = $("yt-save");
+  busy(btn, true); thinking($("yt-msg"));
+  try {
+    await E.youtubeVideos(k, "gain staging explained");
+    E.saveYouTubeKey(store, k); fillYouTube();
+    note($("yt-msg"), "good", "Key works and is saved. Open a module's Videos and links and click Show top videos.");
+  } catch (e) { note($("yt-msg"), "bad", e.message); }
+  busy(btn, false);
+};
+$("yt-forget").onclick = () => { E.saveYouTubeKey(store, ""); fillYouTube(); note($("yt-msg"), "good", "YouTube key removed. The search links still work."); };
 
 // ------------------------------------------------------------ backups ---
 function fillBackupInfo() {

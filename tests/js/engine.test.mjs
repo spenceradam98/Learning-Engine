@@ -778,3 +778,92 @@ test("a basic to-do list can be made from the brief without the AI, and is in th
   E.todoOps.toggle(a, a.todos[0].id);
   assert.match(E.assignmentMarkdown(a), /## To-do list\n\n- \[x\] Compose a 16-bar[^\n]*\(Chrome Music Lab\)\n- \[ \] Use at least two/);
 });
+
+// ------------------------------------------------------- videos and links ---
+function resStore() {
+  const store = new E.Store(E.memoryBackend());
+  const mods = new E.Modules(store);
+  const m = mods.add({name: "Live sound", subtopics: ["gain staging", "mic placement"]});
+  const asg = new E.Assignments(store);
+  const a = asg.add({title: "Festival stage report", brief: "Set up a PA. Post your plan on Padlet.", module: m.key});
+  return {store, mods, asg, m, a};
+}
+
+test("search links are real search pages, never made-up video addresses", () => {
+  const links = E.searchLinks({title: "Gain staging", query: "gain staging live sound explained"});
+  assert.deepEqual(links.map((l) => l.site), ["youtube", "wikipedia", "khan", "scholar"]);
+  assert.equal(links[0].url, "https://www.youtube.com/results?search_query=gain%20staging%20live%20sound%20explained");
+  assert.match(links[1].url, /^https:\/\/en\.wikipedia\.org\/w\/index\.php\?search=Gain%20staging$/);
+  const {m} = resStore();
+  const r = E.moduleResources(m);
+  assert.equal(r.ai, false);
+  assert.deepEqual(r.topics.map((t) => t.query), ["Live sound gain staging explained", "Live sound mic placement explained"]);
+});
+
+test("AI topics have any links stripped, and per-task searches stick to unchanged tasks", async () => {
+  const {store, asg, a} = resStore();
+  E.mergeTodos(a, [{text: "Draw the PA signal chain"}, {text: "Post your plan on Padlet", tool: "Padlet"}]);
+  asg.save(a);
+  let prompt = "";
+  const llm = {chatJson: async (msgs, schema, validate) => { prompt = msgs[1].content; return validate({
+    topics: [{title: "PA systems", query: "PA system setup explained https://youtu.be/fake123", why: "You set one up."},
+      {title: "Signal flow", query: "live sound signal flow tutorial"}, {title: "x", query: "y"}],
+    tasks: [{n: 1, query: "how to draw a PA signal flow diagram"}, {n: 9, query: "nonsense task number"}]}); }};
+  const res = await E.suggestAssignmentResources(llm, store, a.id);
+  assert.match(prompt, /1\. Draw the PA signal chain/);
+  assert.match(prompt, /Do NOT write any links/);
+  assert.equal(res.tasks, 1);
+  const saved = asg.get(a.id), r = E.assignmentResources(saved);
+  assert.equal(r.ai, true);
+  assert.deepEqual(r.topics.map((t) => t.query), ["PA system setup explained", "live sound signal flow tutorial"]);
+  const [t1, t2] = saved.todos;
+  assert.equal(E.taskQuery(t1), "how to draw a PA signal flow diagram");
+  assert.equal(E.taskQuery(t2), "how to post your plan on Padlet");
+  E.todoOps.edit(saved, t1.id, "Draw the stage plot");
+  assert.equal(E.taskQuery(saved.todos[0]), "how to draw the stage plot");
+  E.resetResourceTopics(store, {kind: "assignment", id: a.id});
+  assert.equal(E.assignmentResources(asg.get(a.id)).ai, false);
+});
+
+test("saved links: add, edit, delete, and unsafe addresses refused", () => {
+  const {store, mods, m} = resStore();
+  const owner = {kind: "module", id: m.key};
+  const l = E.linkOps.add(store, owner, {url: "www.youtube.com/watch?v=abcdefghijk", note: "watch from 2:10"});
+  assert.equal(l.url, "https://www.youtube.com/watch?v=abcdefghijk");
+  assert.equal(l.title, "youtube.com");
+  assert.throws(() => E.linkOps.add(store, owner, {url: "https://www.youtube.com/watch?v=abcdefghijk"}), /already saved/);
+  assert.throws(() => E.linkOps.add(store, owner, {url: "javascript:alert(1)"}), /web address/);
+  E.linkOps.update(store, owner, l.id, {url: l.url, title: "Gain staging in 5 minutes", note: ""});
+  assert.equal(E.moduleResources(mods.get(m.key)).links[0].title, "Gain staging in 5 minutes");
+  assert.match(E.moduleText(mods.get(m.key)), /Gain staging in 5 minutes: https:\/\/www\.youtube\.com\/watch\?v=abcdefghijk/);
+  E.linkOps.remove(store, owner, l.id);
+  assert.equal(E.moduleResources(mods.get(m.key)).links.length, 0);
+});
+
+test("videos and links are in backups, and bad links in a backup are dropped", () => {
+  const {store, m, a} = resStore();
+  E.linkOps.add(store, {kind: "module", id: m.key}, {url: "https://example.com/eq", title: "EQ guide"});
+  E.linkOps.add(store, {kind: "assignment", id: a.id}, {url: "https://example.com/pa", title: "PA guide"});
+  const data = JSON.parse(JSON.stringify(E.exportBackup(store)));
+  data.modules[m.key].resources.links.push({id: "lbad", url: "javascript:alert(1)", title: "bad"});
+  const store2 = new E.Store(E.memoryBackend());
+  E.importBackup(store2, data);
+  assert.deepEqual(E.moduleResources(new E.Modules(store2).get(m.key)).links.map((l) => l.title), ["EQ guide"]);
+  assert.deepEqual(E.assignmentResources(new E.Assignments(store2).get(a.id)).links.map((l) => l.title), ["PA guide"]);
+});
+
+test("YouTube key search lists real video ids and explains key problems", async () => {
+  let asked = "";
+  const ok = async (url) => { asked = url; return fakeResponse(200, {items: [
+    {id: {videoId: "dQw4w9WgXcQ"}, snippet: {title: "Gain staging &amp; levels", channelTitle: "Sound Co", publishedAt: "2023-02-01T00:00:00Z"}},
+    {id: {channelId: "UCxyz"}, snippet: {title: "a channel"}}]}); };
+  const vids = await E.youtubeVideos("KEY", "gain staging explained", ok);
+  assert.match(asked, /youtube\/v3\/search\?.*q=gain%20staging%20explained&key=KEY/);
+  assert.deepEqual(vids, [{id: "dQw4w9WgXcQ", url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ", title: "Gain staging & levels", channel: "Sound Co", year: "2023"}]);
+  await assert.rejects(E.youtubeVideos("BAD", "x", async () => fakeResponse(400, {error: {errors: [{reason: "keyInvalid"}]}})), /didn't accept your key/);
+  await assert.rejects(E.youtubeVideos("K", "x", async () => fakeResponse(403, {error: {errors: [{reason: "quotaExceeded"}]}})), /used up today/);
+  const store = new E.Store(E.memoryBackend());
+  E.saveYouTubeKey(store, " abc ");
+  assert.equal(E.loadYouTubeKey(store), "abc");
+  assert.equal(JSON.stringify(E.exportBackup(store)).includes("abc"), false);
+});
