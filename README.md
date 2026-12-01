@@ -183,6 +183,20 @@ Open the **Modules** tab. Each module is a folder with its own questions, progre
 - **Listen:** lessons, notes, briefs, AI feedback and quiz answers have a **▶ Listen** button. A player at the bottom keeps going while you move around the app, with pause, skip, a teacher picker and speed. Choose your teacher's voice and speed in **Settings > Listen**. In **Teach it** mode (the default), the AI first reads the text through and turns it into a spoken lesson. It adds natural pauses, stresses the key points (said a little slower) and ends with a short recap. Speaking starts as soon as the first lines are ready, and a lesson you've heard before starts straight away. **Read it as written** starts immediately, still pausing at headings and lists and stressing bold points, and it's used automatically when no AI is available. It uses the voices already on your computer and in Chrome: free, no account, no setup. To get more voices on a Mac, go to System Preferences > Accessibility > Spoken Content > System Voice > Customize.
 - **Themes:** pick one of 16 themes (light, dark, Studio desk, Neon club, Synthwave, Vinyl café, Paper, High contrast and more) and a text size in **Settings > Look**.
 
+## Topics: divide a module into tabs
+
+Inside a module, the **Topics** section lets you split the module into the areas you're studying (for example *Copyright*, *Royalties*, *Marketing*). Each topic has its own tab with its own **key concepts** and its own **notes**. Topics are optional: a module without any works exactly as before.
+
+- **Make topics:** click **＋ Add a topic** and give it a name (and, if you like, a line on what it covers). Or click **Suggest topics with AI**: it reads the module's description, course notes, subtopics, classes, notes and assignments, and suggests topics for you to tick. **Make topics from my subtopics** turns the module's subtopics into topics without the AI.
+- **Manage tabs:** click a tab to open it. **◀ ▶** move it left or right, **Rename** changes its name or description, and **Delete** removes it with its concepts, lessons and notes (it asks first).
+- **Key concepts:** add your own, or click **Suggest key concepts with AI**. Each one has **Teach me** (the same step-by-step lessons as assignments, with follow-up questions and **Listen**), **▶ Videos**, **Move to...** another topic (its lesson goes with it), and **✕** to remove it. **Teach all** teaches every concept in the topic that has no lesson yet.
+- **Notes:** each topic has its own notes, saved as you type. **Save to this topic's notes** adds a lesson to them.
+- **Move what you already have into a topic:**
+  - In **My notes for this module**, highlight some text, pick a topic and click **Move to topic**: the text leaves the module notes and goes to the end of that topic's notes.
+  - In an assignment's lesson, **Add to a module topic** copies that key concept and its lesson into a topic (it stays in the assignment too).
+  - In a class, **Add these notes to a topic** copies the class notes to the end of a topic's notes.
+- Topics are in your backups and in **Download this folder**, under `Topics`, one file per topic in tab order.
+
 ## Classes: turn your teacher's slides into notes
 
 Each module has a **Classes** section, kept apart from its assignments. Add one class at a time: give it a name, add the slides, and click **Make notes**. The AI explains what each slide is getting at, gives a real example, and lists questions your teacher is likely to ask. Under any slide you can type what was said in class (now or later), and the notes include it. Each class keeps its own notes, which you can edit and listen to, and they're in the module's download folder under `Classes`.

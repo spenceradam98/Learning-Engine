@@ -4,7 +4,7 @@
 // This mirrors the Python engine in ../engine (same data format), so backups
 // move between the two.
 
-export const APP_VERSION = "2.6.0";
+export const APP_VERSION = "2.8.0";
 
 // ---------------------------------------------------------------- settings ---
 
@@ -877,6 +877,7 @@ export const prompts = {
       "one practical exercise I can do (in a DAW or with real gear)."}];
   },
   brief(a) {
+    if (a.kind === "topic") return topicBrief(a);
     let out = "Assignment: " + a.title + "\n";
     if (a.course) out += "Course: " + a.course + "\n";
     out += 'Brief:\n"""\n' + trim(a.brief_text) + '\n"""\n';
@@ -891,20 +892,22 @@ export const prompts = {
   learn(a, c) {
     return [{role: "system", content: TUTOR_SYSTEM}, {role: "user", content: prompts.brief(a) +
       '\nTeach me the concept "' + c.name + '" (' + (c.why || "") + "). Under 300 words: explain the idea, give a concrete " +
-      "example, show how it connects to this assignment, and end with two questions I should be able to answer before I start writing."}];
+      "example, show how it connects to " + (a.kind === "topic" ? "this topic of my module" : "this assignment") + ", and end with two questions I should be able to answer " +
+      (a.kind === "topic" ? "to show I understand it." : "before I start writing.")}];
   },
   // An interactive lesson: short steps, each followed by a quick check question.
   learnSteps(a, c) {
     return [{role: "system", content: TUTOR_SYSTEM + " You reply only with JSON."}, {role: "user", content: prompts.brief(a) +
       '\nTeach me the concept "' + c.name + '" (' + (c.why || "") + ") as an interactive lesson in 3 to 5 short steps, " +
-      "building from the basics to how it applies to this assignment. Each step teaches ONE idea in 50-110 words with a concrete " +
+      "building from the basics to how it applies to " + (a.kind === "topic" ? "this topic of my module" : "this assignment") + ". Each step teaches ONE idea in 50-110 words with a concrete " +
       "example (Markdown allowed, **bold** the key point), then asks a quick multiple-choice check question on that step, with 4 choices, " +
       "exactly one correct, and a 1-2 sentence explanation. End with a recap of 2-3 sentences.\n" +
       'Reply ONLY with JSON like: {"steps": [{"teach": "...", "question": "...?", "choices": ["...", "...", "...", "..."], ' +
       '"answer_index": 0, "explanation": "..."}], "recap": "..."}'}];
   },
   followup(a, c, history, question) {
-    return [{role: "system", content: TUTOR_SYSTEM + ' The student is studying "' + c.name + '" for the assignment "' + a.title + '".'}]
+    return [{role: "system", content: TUTOR_SYSTEM + ' The student is studying "' + c.name + '" ' +
+      (a.kind === "topic" ? 'in the topic "' + a.title + '" of the module "' + a.module_name + '".' : 'for the assignment "' + a.title + '".')}]
       .concat(history.slice(-6), [{role: "user", content: question}]);
   },
   outline(a) {
@@ -1819,6 +1822,281 @@ function validClass(d) {
     notes: String(d.notes || ""), notes_made: String(d.notes_made || ""), created_at: d.created_at || nowIso(), updated_at: d.updated_at || nowIso()} : null;
 }
 
+// ---------------------------------------------------------- module topics ---
+// A module can be divided into topics you make yourself (e.g. "Copyright",
+// "Royalties"). Each topic gets its own tab with its own key concepts (each
+// with a "Teach me" lesson, just like an assignment's) and its own notes.
+// Modules without topics work exactly as before: topics are optional, and a
+// module saved before topics existed simply has none.
+// A topic is shaped like an assignment where lessons are concerned
+// ({concepts, lessons, saved_lessons, notes}), so the lesson helpers above
+// (lessonToNotes, teachAllStatus, allLessonsToNotes...) work on it unchanged.
+
+export const MAX_TOPICS = 30, MAX_TOPIC_CONCEPTS = 15;
+const newTopicId = () => "tp" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const conceptKey = (n) => String(n || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+
+export function moduleTopics(m) { return Array.isArray(m && m.topics) ? m.topics : []; }
+function blankTopic(name, description) {
+  return {id: newTopicId(), name, description: description || "", concepts: [], lessons: {}, saved_lessons: {}, notes: "",
+    created_at: nowIso(), updated_at: nowIso()};
+}
+function topicName(name) {
+  const n = clean(name, 80);
+  if (!n) throw new Error("Give the topic a name.");
+  return n;
+}
+// Runs change(topics, m) on a module's topics and saves the module. Returns what change returns.
+function editTopics(store, moduleKey, change) {
+  const mods = new Modules(store), m = mods.get(moduleKey);
+  m.topics = moduleTopics(m).slice();
+  const out = change(m.topics, m);
+  mods.save(m);
+  return out;
+}
+function findTopic(topics, id) {
+  const t = topics.find((x) => x.id === id);
+  if (!t) throw new Error("That topic no longer exists.");
+  return t;
+}
+export function getTopic(store, moduleKey, id) { return findTopic(moduleTopics(new Modules(store).get(moduleKey)), id); }
+// Adds topics by name. Names you already have (any capitals) are skipped.
+// items: [{name, description}] or [name]. Returns the topics added.
+export function addTopics(store, moduleKey, items) {
+  return editTopics(store, moduleKey, (topics) => {
+    const added = [];
+    for (const it of items) {
+      const name = clean(typeof it === "string" ? it : it && it.name, 80);
+      if (!name || topics.some((t) => t.name.toLowerCase() === name.toLowerCase())) continue;
+      if (topics.length >= MAX_TOPICS) throw new Error("A module can have up to " + MAX_TOPICS + " topics.");
+      const t = blankTopic(name, clean(typeof it === "string" ? "" : it.description, 300));
+      topics.push(t); added.push(t);
+    }
+    return added;
+  });
+}
+export function addTopic(store, moduleKey, f) {
+  const name = topicName(f && f.name);
+  const added = addTopics(store, moduleKey, [{name, description: f.description}]);
+  if (!added.length) throw new Error("This module already has a topic called that.");
+  return added[0];
+}
+export function updateTopic(store, moduleKey, id, f) {
+  return editTopics(store, moduleKey, (topics) => {
+    const t = findTopic(topics, id);
+    if (f.name !== undefined) {
+      const name = topicName(f.name);
+      if (topics.some((x) => x.id !== id && x.name.toLowerCase() === name.toLowerCase())) throw new Error("This module already has a topic called that.");
+      t.name = name;
+    }
+    if (f.description !== undefined) t.description = clean(f.description, 300);
+    if (f.notes !== undefined) t.notes = String(f.notes);
+    t.updated_at = nowIso();
+    return t;
+  });
+}
+// Saves a whole topic object (after changing its lessons, say).
+export function saveTopic(store, moduleKey, t) {
+  return editTopics(store, moduleKey, (topics) => {
+    const i = topics.findIndex((x) => x.id === t.id);
+    if (i < 0) throw new Error("That topic no longer exists.");
+    t.updated_at = nowIso();
+    topics[i] = t;
+    return t;
+  });
+}
+// Moves a topic one place left (-1) or right (+1). Returns its new position.
+export function moveTopic(store, moduleKey, id, dir) {
+  return editTopics(store, moduleKey, (topics) => {
+    const i = topics.findIndex((x) => x.id === id);
+    if (i < 0) throw new Error("That topic no longer exists.");
+    const j = Math.max(0, Math.min(topics.length - 1, i + dir));
+    topics.splice(j, 0, topics.splice(i, 1)[0]);
+    return j;
+  });
+}
+export function removeTopic(store, moduleKey, id) {
+  editTopics(store, moduleKey, (topics) => { const i = topics.findIndex((x) => x.id === id); if (i >= 0) topics.splice(i, 1); });
+}
+// Adds key concepts to a topic (skipping ones it already has). Returns how many were added.
+export function addTopicConcepts(t, items) {
+  t.concepts = Array.isArray(t.concepts) ? t.concepts : [];
+  let n = 0;
+  for (const it of items) {
+    const name = clean(typeof it === "string" ? it : it && it.name, 100);
+    if (!name || t.concepts.some((c) => conceptKey(c.name) === conceptKey(name))) continue;
+    if (t.concepts.length >= MAX_TOPIC_CONCEPTS) break;
+    t.concepts.push({name, why: clean(typeof it === "string" ? "" : it.why, 300)}); n++;
+  }
+  return n;
+}
+// Takes a concept (with its lesson) out of a topic. Returns {concept, lesson, saved} so it can go elsewhere.
+export function takeTopicConcept(t, name) {
+  const i = (t.concepts || []).findIndex((c) => c.name === name);
+  if (i < 0) throw new Error("That concept is no longer in this topic.");
+  const concept = t.concepts.splice(i, 1)[0];
+  const lesson = (t.lessons || {})[name], saved = (t.saved_lessons || {})[name];
+  if (t.lessons) delete t.lessons[name];
+  if (t.saved_lessons) delete t.saved_lessons[name];
+  return {concept, lesson, saved};
+}
+function putConcept(t, item) {
+  if ((t.concepts || []).some((c) => conceptKey(c.name) === conceptKey(item.concept.name))) throw new Error('"' + t.name + '" already has the concept "' + item.concept.name + '".');
+  if ((t.concepts || []).length >= MAX_TOPIC_CONCEPTS) throw new Error('"' + t.name + '" already has ' + MAX_TOPIC_CONCEPTS + " concepts.");
+  t.concepts = (t.concepts || []).concat([{name: item.concept.name, why: item.concept.why || ""}]);
+  if (item.lesson && item.lesson.length) {
+    t.lessons = t.lessons || {}; t.lessons[item.concept.name] = JSON.parse(JSON.stringify(item.lesson));
+    t.saved_lessons = t.saved_lessons || {}; t.saved_lessons[item.concept.name] = item.saved || 0;
+  }
+}
+// Moves a key concept, with its lesson, from one topic to another in the same module.
+export function moveTopicConcept(store, moduleKey, fromId, toId, name) {
+  editTopics(store, moduleKey, (topics) => {
+    const from = findTopic(topics, fromId), to = findTopic(topics, toId);
+    if (from === to) return;
+    const item = takeTopicConcept(from, name);
+    try { putConcept(to, item); } catch (e) { from.concepts.push(item.concept); throw e; }  // nothing changes if it can't go there
+    from.updated_at = to.updated_at = nowIso();
+  });
+}
+// Copies an assignment's key concept (and its lesson, if it has one) into a topic of the assignment's module.
+export function copyConceptToTopic(store, assignmentId, topicId, name) {
+  const a = new Assignments(store).get(assignmentId);
+  const c = (a.concepts || []).find((x) => x.name === name);
+  if (!c) throw new Error("That concept is no longer in this assignment.");
+  return editTopics(store, a.module, (topics) => {
+    const t = findTopic(topics, topicId);
+    putConcept(t, {concept: c, lesson: (a.lessons || {})[name], saved: 0});
+    t.updated_at = nowIso();
+    return t;
+  });
+}
+// Adds text to the end of a topic's notes, under an optional heading.
+export function addToTopicNotes(store, moduleKey, id, text, heading) {
+  text = String(text || "").trim();
+  if (!text) throw new Error("There's nothing to add.");
+  return editTopics(store, moduleKey, (topics) => {
+    const t = findTopic(topics, id), notes = (t.notes || "").replace(/\s+$/, "");
+    t.notes = (notes + (notes ? "\n\n" : "") + (heading ? "## " + heading + "\n\n" : "") + text) + "\n";
+    t.updated_at = nowIso();
+    return t;
+  });
+}
+// Takes the part of a module's "My notes" from start to end out, and puts it into a topic's notes.
+export function moveNotesToTopic(store, moduleKey, id, start, end) {
+  const m = new Modules(store).get(moduleKey), notes = m.my_notes || "";
+  const text = notes.slice(start, end);
+  if (!text.trim()) throw new Error("Select the part of your notes to move first.");
+  addToTopicNotes(store, moduleKey, id, text);
+  const mods = new Modules(store), m2 = mods.get(moduleKey);
+  m2.my_notes = (notes.slice(0, start).replace(/[ \t]+$/, "") + notes.slice(end)).replace(/\n{3,}/g, "\n\n");
+  mods.save(m2);
+  return m2.my_notes;
+}
+// What the AI is told when it teaches a concept in a topic (see prompts.brief).
+export function topicSubject(m, t) {
+  return {kind: "topic", title: t.name, description: t.description || "", notes: t.notes || "",
+    module_name: m.name, module_description: m.description || "", concepts: t.concepts || []};
+}
+function topicBrief(s) {
+  let out = "Module: " + s.module_name + "\n";
+  if (s.module_description) out += "About the module: " + trim(s.module_description, 500) + "\n";
+  out += "Topic: " + s.title + "\n";
+  if (s.description) out += "About this topic: " + s.description + "\n";
+  if (s.notes && s.notes.trim()) out += 'My notes on this topic:\n"""\n' + trim(s.notes, 2000) + '\n"""\n';
+  return out;
+}
+
+const TOPICS_SCHEMA = {type: "object", properties: {topics: {type: "array", minItems: 3, maxItems: 10, items: {
+  type: "object", properties: {name: {type: "string"}, description: {type: "string"}}, required: ["name"]}}}, required: ["topics"]};
+export function validateTopicSuggestions(obj) {
+  const items = obj && !Array.isArray(obj) ? obj.topics : obj;
+  if (!Array.isArray(items)) throw new Error("expected a list of topics");
+  const out = [], seen = new Set();
+  for (const it of items) {
+    const name = clean(typeof it === "string" ? it : it && (it.name || it.title), 80);
+    if (name.length < 2 || seen.has(name.toLowerCase())) continue;
+    seen.add(name.toLowerCase());
+    out.push({name, description: clean(it && typeof it === "object" ? it.description || it.why : "", 300)});
+  }
+  if (out.length < 2) throw new Error("need at least 2 topics");
+  return out.slice(0, 10);
+}
+prompts.moduleTopics = function (m, asgs) {
+  const parts = ["A college music student is studying the module \"" + m.name + "\". They want to divide it into topics, " +
+    "each with its own tab of key concepts and notes."];
+  if (m.description) parts.push("Description: " + m.description);
+  if ((m.subtopics || []).length) parts.push("Subtopics: " + m.subtopics.join("; "));
+  if (m.notes) parts.push('Course notes or syllabus:\n"""\n' + trim(m.notes, 2500) + '\n"""');
+  const classes = moduleClasses(m);
+  if (classes.length) parts.push("Classes so far:\n" + classes.slice(-12).map((d) => "- " + d.title +
+    (d.notes ? ": " + trim(d.notes.replace(/^## Class slides: .*\n+/, "").replace(/\s+/g, " "), 300) : "")).join("\n"));
+  if ((m.my_notes || "").trim()) parts.push('The student\'s own notes:\n"""\n' + trim(m.my_notes, 1500) + '\n"""');
+  for (const a of (asgs || []).slice(0, 4)) parts.push("Assignment \"" + a.title + "\": " + trim(a.brief_text, 300));
+  const have = moduleTopics(m).map((t) => t.name);
+  if (have.length) parts.push("Topics they already have (don't repeat these): " + have.join("; "));
+  parts.push("Suggest 4-8 topics that divide this module into its main areas, in a sensible order for learning. " +
+    "Each name is 1-5 words; each description is one short sentence on what the topic covers. " +
+    'Reply ONLY with JSON like: {"topics": [{"name": "Copyright basics", "description": "Who owns a song and a recording, and why it matters."}]}');
+  return [{role: "system", content: "You plan college courses. You reply only with JSON."}, {role: "user", content: parts.join("\n")}];
+};
+// Suggests topics from what the module has: description, notes, subtopics, classes and assignments.
+export async function suggestTopics(llm, store, moduleKey) {
+  const m = new Modules(store).get(moduleKey), asgs = new Assignments(store).list(moduleKey);
+  const have = new Set(moduleTopics(m).map((t) => t.name.toLowerCase()));
+  const out = await llm.chatJson(prompts.moduleTopics(m, asgs), TOPICS_SCHEMA, validateTopicSuggestions, {temperature: 0.3, maxTokens: 700});
+  return out.filter((t) => !have.has(t.name.toLowerCase()));
+}
+prompts.topicConcepts = function (s) {
+  return [{role: "system", content: "You plan college lessons. You reply only with JSON."}, {role: "user", content: topicBrief(s) +
+    (s.concepts.length ? "Key concepts already listed (don't repeat these): " + s.concepts.map((c) => c.name).join("; ") + "\n" : "") +
+    "\nList the 3-6 key concepts a student must understand to know this topic well, from the basics up. " +
+    'Reply ONLY with JSON like: {"concepts": [{"name": "Mechanical royalties", "why": "Paid to songwriters each time a song is copied or streamed."}]}'}];
+};
+// Asks the AI for a topic's key concepts. Returns them; you add them with addTopicConcepts.
+export async function suggestTopicConcepts(llm, m, t) {
+  return llm.chatJson(prompts.topicConcepts(topicSubject(m, t)), CONCEPTS_SCHEMA, validateConcepts, {temperature: 0.3, maxTokens: 500});
+}
+// A topic as a Markdown file for the module's folder.
+export function topicText(t) {
+  const out = ["# " + t.name, ""];
+  if (t.description) out.push(t.description, "");
+  if ((t.concepts || []).length) out.push("## Key concepts", "", ...t.concepts.map((c) => "- " + c.name + (c.why ? ": " + c.why : "")), "");
+  if ((t.notes || "").trim()) out.push("## My notes", "", t.notes.trim(), "");
+  const unsaved = (t.concepts || []).filter((c) => ((t.lessons || {})[c.name] || []).length && !lessonSaved(t, c.name));
+  if (unsaved.length) {
+    out.push("## Lessons not yet in my notes", "");
+    for (const c of unsaved) out.push("### " + c.name, "", ...t.lessons[c.name].map((msg) => msg.role === "user" ? "Q: " + msg.content : msg.content), "");
+  }
+  return out.join("\n");
+}
+// Cleans a topic read from a backup file.
+function validTopic(t) {
+  if (!t || typeof t !== "object" || !clean(t.name, 80)) return null;
+  const concepts = (Array.isArray(t.concepts) ? t.concepts : []).filter((c) => c && typeof c === "object" && clean(c.name, 100))
+    .slice(0, MAX_TOPIC_CONCEPTS).map((c) => ({name: clean(c.name, 100), why: clean(c.why, 300)}));
+  const lessons = {}, saved = {};
+  for (const c of concepts) {
+    const l = t.lessons && t.lessons[c.name];
+    if (Array.isArray(l)) lessons[c.name] = l.filter((x) => x && typeof x === "object" && (x.role === "user" || x.role === "assistant") && typeof x.content === "string");
+    const n = t.saved_lessons && t.saved_lessons[c.name];
+    if (Number.isInteger(n) && n >= 0) saved[c.name] = n;
+  }
+  return {id: typeof t.id === "string" && t.id ? t.id.slice(0, 40) : newTopicId(), name: clean(t.name, 80), description: clean(t.description, 300),
+    concepts, lessons, saved_lessons: saved, notes: String(t.notes || ""), created_at: t.created_at || nowIso(), updated_at: t.updated_at || nowIso()};
+}
+function validTopics(list) {
+  const out = [], names = new Set(), ids = new Set();
+  for (const t of (Array.isArray(list) ? list : []).map(validTopic)) {
+    if (!t || names.has(t.name.toLowerCase())) continue;
+    if (ids.has(t.id)) t.id = newTopicId();
+    names.add(t.name.toLowerCase()); ids.add(t.id);
+    out.push(t);
+    if (out.length >= MAX_TOPICS) break;
+  }
+  return out;
+}
+
 // ------------------------------------------------------ videos and links ---
 // Recommended lessons for a module, an assignment and each to-do task. The AI
 // never writes video addresses (it can make up ones that don't exist). It only
@@ -2711,6 +2989,7 @@ export function moduleText(m) {
   const out = ["# " + m.name, ""];
   if (m.description) out.push(m.description, "");
   out.push("## Subtopics", "", ...(m.subtopics || []).map((x) => "- " + x), "");
+  if (moduleTopics(m).length) out.push("## Topics", "", ...moduleTopics(m).map((t) => "- " + t.name + (t.description ? ": " + t.description : "")), "");
   if (m.notes) out.push("## Course notes", "", m.notes, "");
   if (m.my_notes) out.push("## My notes", "", m.my_notes, "");
   out.push(...resourcesMarkdown(moduleResources(m)));
@@ -2728,6 +3007,9 @@ export function moduleFiles(store, onlyKey) {
     used.add(folder);
     files.push({path: folder + "/About this module.txt", text: moduleText(m)});
     for (const a of asg.list(m.key)) files.push({path: folder + "/Assignments/" + safeName(a.title) + ".txt", text: assignmentMarkdown(a)});
+    moduleTopics(m).forEach((t, i) => {
+      files.push({path: folder + "/Topics/" + String(i + 1).padStart(2, "0") + " " + safeName(t.name) + ".txt", text: topicText(t)});
+    });
     const names = new Set();
     for (const d of moduleClasses(m)) {
       let n = safeName(d.title);
@@ -2791,7 +3073,7 @@ export function importBackup(store, data) {
     if (!SAFE_KEY.test(k) || k.startsWith(ASSIGNMENT_PREFIX) || !m || typeof m !== "object" || !String(m.name || "").trim()) continue;
     have[k] = {key: k, name: String(m.name).trim().slice(0, 120), description: String(m.description || "").slice(0, 500),
       notes: String(m.notes || ""), my_notes: String(m.my_notes || ""), subtopics: cleanSubtopics(m.subtopics || []),
-      classes: (Array.isArray(m.classes) ? m.classes : []).map(validClass).filter(Boolean), created_at: m.created_at || nowIso()};
+      classes: (Array.isArray(m.classes) ? m.classes : []).map(validClass).filter(Boolean), topics: m.topics !== undefined ? validTopics(m.topics) : moduleTopics(have[k]), created_at: m.created_at || nowIso()};
     const res = validResources(m.resources);
     if (res) have[k].resources = res;
     counts.modules++;

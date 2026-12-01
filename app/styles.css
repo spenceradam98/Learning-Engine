@@ -173,3 +173,20 @@ button.linkish { background: none; border: 0; padding: 0; font: inherit; color: 
 .ta-state.teaching { background: var(--accent); color: var(--accent-text); }
 .ta-state.done { background: var(--good-bg); color: var(--good); }
 .ta-state.failed { background: var(--bad-bg); color: var(--bad); }
+
+/* Topics inside a module: one tab each */
+.topic-tabs { margin: 12px 0 0; border-bottom: 1px solid var(--line); padding-bottom: 6px; }
+.topic-tabs button { border: 1px solid transparent; }
+.topic-tabs button.active { border-color: var(--line); }
+.topic-tabs .count { font-size: 12px; color: var(--muted); font-weight: 400; margin-left: 4px; }
+.topic-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; margin-top: 12px; }
+.topic-head h3 { margin: 0; }
+.topic-head .btns { margin-top: 0; }
+.topic-picks label { display: flex; gap: 8px; align-items: flex-start; color: var(--text); font-size: 15px; margin: 6px 0; cursor: pointer; }
+.topic-picks input { width: auto; margin-top: 4px; }
+.concept-tools { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.concept-tools select { width: auto; max-width: 180px; padding: 7px 8px; font-size: 14px; }
+@media (max-width: 600px) {
+  #tp-concepts .concept > .list-item { flex-direction: column; align-items: flex-start; gap: 6px; }
+  .topic-head .btns { width: 100%; }
+}

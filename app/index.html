@@ -135,6 +135,21 @@
           <p class="muted">Deletes this module's questions and progress. Its assignments are kept and move to the General folder.</p>
           <button class="btn secondary" id="me-delete">Delete this module</button></details>
       </div>
+      <div class="card" id="tp-card">
+        <div class="row" style="align-items:center"><h2 style="margin:0">Topics</h2>
+          <div style="flex:0 0 auto"><button class="btn secondary" id="tp-new">＋ Add a topic</button></div></div>
+        <p class="muted" id="tp-intro">Divide this module into topics. Each topic gets its own tab with its key concepts (with <b>Teach me</b> lessons) and its own notes.</p>
+        <div id="tp-form" class="hidden">
+          <div class="row"><div><label for="tp-name">Topic name</label><input id="tp-name" maxlength="80" placeholder="e.g. Copyright and ownership"></div>
+            <div><label for="tp-desc">What it covers (optional)</label><input id="tp-desc" maxlength="300" placeholder="e.g. Who owns a song, and who owns the recording"></div></div>
+          <div class="btns"><button class="btn" id="tp-add">Add topic</button><button class="btn secondary" id="tp-cancel">Cancel</button></div>
+        </div>
+        <div class="btns" id="tp-starters"><button class="btn secondary" id="tp-suggest">Suggest topics with AI</button>
+          <button class="btn secondary" id="tp-from-subs">Make topics from my subtopics</button></div>
+        <div id="tp-msg"></div>
+        <nav id="tp-tabs" class="topic-tabs" role="tablist" aria-label="Topics"></nav>
+        <div id="tp-panel"></div>
+      </div>
       <div class="card">
         <div class="row" style="align-items:center"><h2 style="margin:0">Assignments in this module</h2>
           <div style="flex:0 0 auto"><button class="btn" id="assign-new">Add assignment</button></div></div>
@@ -181,6 +196,10 @@
         <h2>My notes for this module <span class="saved-at" id="mv-notes-saved"></span></h2>
         <div class="btns" style="margin-top:0"><button class="btn secondary listen" id="mv-notes-listen">▶ Listen to my notes</button></div>
         <textarea id="mv-notes" style="min-height:110px" placeholder="Class notes, links, things to revise. Saves automatically."></textarea>
+        <div class="row hidden" id="mv-notes-move" style="align-items:flex-end;margin-top:8px">
+          <div><label for="mv-notes-topic">Move the text you've selected above into a topic's notes</label><select id="mv-notes-topic"></select></div>
+          <div style="flex:0 0 auto"><button class="btn secondary" id="mv-notes-move-go">Move to topic</button></div></div>
+        <div id="mv-notes-msg"></div>
       </div>
     </div>
     <div id="assign-detail" class="hidden">
