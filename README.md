@@ -182,6 +182,17 @@ Open the **Modules** tab. Each module is a folder with its own questions, progre
 - **Listen:** lessons, notes, briefs, AI feedback and quiz answers have a **▶ Listen** button. A player at the bottom keeps going while you move around the app, with pause, skip, a teacher picker and speed. Choose your teacher's voice and speed in **Settings > Listen**. In **Teach it** mode (the default), the AI first reads the text through and turns it into a spoken lesson. It adds natural pauses, stresses the key points (said a little slower) and ends with a short recap. Speaking starts as soon as the first lines are ready, and a lesson you've heard before starts straight away. **Read it as written** starts immediately, still pausing at headings and lists and stressing bold points, and it's used automatically when no AI is available. It uses the voices already on your computer and in Chrome: free, no account, no setup. To get more voices on a Mac, go to System Preferences > Accessibility > Spoken Content > System Voice > Customize.
 - **Themes:** pick one of 16 themes (light, dark, Studio desk, Neon club, Synthwave, Vinyl café, Paper, High contrast and more) and a text size in **Settings > Look**.
 
+## Classes: turn your teacher's slides into notes
+
+Each module has a **Classes** section, kept apart from its assignments. Add one class at a time: give it a name, add the slides, and click **Make notes**. The AI explains what each slide is getting at, gives a real example, and lists questions your teacher is likely to ask. Under any slide you can type what was said in class (now or later), and the notes include it. Each class keeps its own notes, which you can edit and listen to, and they're in the module's download folder under `Classes`.
+
+How to get the slides in:
+
+- **Pitch (pitch.com) links can't be read directly.** The app runs in your browser, browsers don't let one website read another, and Pitch only draws the slides inside its own page. Paste the link anyway: it's kept with the notes and the app shows you what to do next.
+- **PDF (best):** open the deck in Pitch and use its download button, if your teacher has allowed downloads. Text is read straight from the PDF.
+- **Screenshots:** take one per slide (on a Mac, Cmd+Shift+4 and drag over the slide) and add them all at once. They're read in the order you took them. The words are read on your computer with text recognition, which downloads about 10 MB the first time.
+- **Paste:** copy the slide text and put `---` between slides.
+
 ## Assignments: coaching, not ghost-writing
 
 The writing coach is built to help you write **your own** assignment. It explains concepts, suggests a structure as headings with guiding questions, gives hints when you're stuck, and gives feedback on your draft against the brief and rubric. It's instructed never to write paragraphs of the assignment for you or rewrite your text.

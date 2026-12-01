@@ -624,3 +624,85 @@ test("an interactive lesson asks quick questions between steps", async () => {
   assert.equal(E.lessonToNotes(a, "Gain"), 1);
   assert.match(a.notes, /## Lesson: Gain\n\n### Step 1/);
 });
+
+// ------------------------------------------------------------ class slides ---
+
+test("pasted slide text is split into slides", () => {
+  assert.deepEqual(E.splitSlides("Slide 1: Intro\nWhat is a brand?\n\nSlide 2\nFans\n---\nThird\n12"), ["Intro\nWhat is a brand?", "Fans", "Third"]);
+  assert.deepEqual(E.splitSlides("Brand\nidentity\n\n\nWho are your fans?\n"), ["Brand\nidentity", "Who are your fans?"]);
+  assert.deepEqual(E.splitSlides("   \n\n"), []);
+  assert.equal(E.splitSlides(Array.from({length: 80}, (_, i) => "Slide " + i + "\nx").join("\n")).length, E.MAX_SLIDES);
+});
+
+test("Pitch links are recognised", () => {
+  assert.ok(E.isPitchUrl("https://pitch.com/v/music-marketing-week-5-abc123"));
+  assert.ok(E.isPitchUrl("https://app.pitch.com/app/presentation/x"));
+  assert.ok(!E.isPitchUrl("https://notpitch.com/v/x"));
+  assert.ok(!E.isPitchUrl("http://pitch.com/v/x"));
+  assert.ok(!E.isPitchUrl("pitch.com/v/x"));
+});
+
+test("a deck needs slide text and keeps only safe links", () => {
+  assert.throws(() => E.newDeck({title: "x", slides: ["", "  "]}), /No slide text/);
+  const d = E.newDeck({title: "", source: "javascript:alert(1)", slides: ["Brand", {text: "Fans", remarks: " he said 1000 true fans "}]});
+  assert.equal(d.title, "Class slides");
+  assert.equal(d.source, "");
+  assert.deepEqual(d.slides, [{text: "Brand", remarks: ""}, {text: "Fans", remarks: "he said 1000 true fans"}]);
+});
+
+test("slide notes are written a few slides at a time and include class remarks", async () => {
+  const seen = [];
+  const fake = {chat: async (msgs) => {
+    const u = msgs[1].content;
+    seen.push(u);
+    if (/Key takeaways/.test(u)) return "**Key takeaways:**\n- Fans matter";
+    const nums = [...u.matchAll(/^Slide (\d+):/gm)].map((m) => m[1]);
+    return nums.map((n) => "## Slide " + n + ": Topic\n**On the slide:** x\nExplained.").join("\n\n");
+  }};
+  const m = {name: "Music business and marketing", description: "How artists earn and promote."};
+  const deck = E.newDeck({title: "Week 5", source: "https://pitch.com/v/week-5", slides: ["One", {text: "Two", remarks: "Teacher: think TikTok"}, "Three", "Four"]});
+  const steps = [];
+  const block = await E.slideNotes(fake, m, deck, (d, t) => steps.push(d + "/" + t));
+  assert.equal(seen.length, 3);  // 2 batches of slides + the overview
+  assert.match(seen[0], /^Module: Music business and marketing/);
+  assert.match(seen[0], /Slide 2:[\s\S]*My remarks from class:[\s\S]*think TikTok/);
+  assert.match(seen[0], /mostly short prompts for discussion/);
+  assert.doesNotMatch(seen[0], /Slide 4:/);
+  assert.match(seen[1], /Slide 4:/);
+  assert.equal(steps.at(-1), "3/3");
+  assert.match(block, /^## Class slides: Week 5\n\nSlides: https:\/\/pitch\.com\/v\/week-5\n\n\*\*Key takeaways/);
+  assert.match(block, /### Slide 1: Topic[\s\S]*### Slide 4: Topic/);  // headings sit under the class heading
+});
+
+test("classes are kept in their module, apart from assignments, and survive a backup", () => {
+  const store = new E.Store(E.memoryBackend());
+  const mods = new E.Modules(store), key = mods.list()[0].key;
+  const deck = E.newDeck({title: "Week 1", source: "https://pitch.com/v/w1", slides: [{text: "Brand", remarks: "fans first"}]});
+  E.saveClass(store, key, deck);
+  deck.notes = deck.notes_made = "## Class slides: Week 1\n\nNotes.";
+  E.saveClass(store, key, deck);
+  assert.equal(E.moduleClasses(mods.get(key)).length, 1);
+  assert.equal(new E.Assignments(store).list(key).length, 0);
+  assert.ok(!E.classNotesEdited(E.getClass(store, key, deck.id)));
+  deck.notes += " Mine.";
+  assert.ok(E.classNotesEdited(deck));
+  // Editing the module elsewhere keeps its classes.
+  mods.update(key, {my_notes: "hi"});
+  assert.equal(E.getClass(store, key, deck.id).slides[0].remarks, "fans first");
+  // Download folder and backup include them.
+  const f = E.moduleFiles(store, key).find((x) => /\/Classes\/Week 1\.txt$/.test(x.path));
+  assert.ok(f, "class file in the module folder");
+  assert.match(f.text, /^# Week 1\n\nSlides: https:\/\/pitch\.com\/v\/w1\n\nNotes\.[\s\S]*### Slide 1\n\nBrand\n\nFrom class: fans first/);
+  const backup = JSON.parse(JSON.stringify(E.exportBackup(store)));
+  const store2 = new E.Store(E.memoryBackend());
+  E.importBackup(store2, backup);
+  assert.equal(E.getClass(store2, key, deck.id).title, "Week 1");
+  E.removeClass(store, key, deck.id);
+  assert.equal(E.moduleClasses(mods.get(key)).length, 0);
+  assert.throws(() => E.getClass(store, key, deck.id), /no longer exists/);
+});
+
+test("screenshots are read in the order they were taken", () => {
+  const files = [{name: "Screenshot 10.png"}, {name: "Screenshot 2.png"}, {name: "screenshot 1.png"}];
+  assert.deepEqual(E.sortSlideFiles(files).map((f) => f.name), ["screenshot 1.png", "Screenshot 2.png", "Screenshot 10.png"]);
+});

@@ -124,3 +124,12 @@ label.check input[type=radio] { margin-top: 4px; align-self: flex-start; }
 .steps .check { margin-top: 8px; padding: 10px 12px; border-radius: 10px; background: var(--card); border: 1px solid var(--line); }
 .steps .check .choice { margin-top: 8px; }
 .step-progress { margin: 0 0 6px; font-size: 13px; }
+
+/* Class slides -> notes */
+.slides-box { margin: 0 0 14px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
+.slides-box summary { cursor: pointer; }
+.slides-box label { margin-top: 10px; }
+.slide-editor { margin-top: 14px; }
+.slide-item { border-top: 1px solid var(--line); padding: 8px 0; }
+.slide-item .list-item { border-bottom: 0; padding: 0 0 6px; }
+.slide-item textarea + textarea { margin-top: 6px; }

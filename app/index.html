@@ -3,9 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<!-- Only this site's own scripts may run, plus the pinned private-AI library from jsDelivr
-     (loaded only if you choose "Private AI on this computer"). Network calls go to the AI you pick. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://esm.run https://cdn.jsdelivr.net 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https: http://localhost:* http://127.0.0.1:*; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<!-- Only this site's own scripts may run, plus pinned libraries from jsDelivr: the private AI
+     (only if you choose "Private AI on this computer") and the PDF and slide text readers (only when you add slides).
+     Network calls go to the AI you pick. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://esm.run https://cdn.jsdelivr.net 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https: http://localhost:* http://127.0.0.1:*; manifest-src 'self'; worker-src 'self' blob:; base-uri 'none'; form-action 'none'; object-src 'none'">
 <meta name="referrer" content="no-referrer">
 <title>Learning Engine</title>
 <meta name="description" content="An adaptive tutor for your music course modules and assignments.">
@@ -150,6 +151,27 @@
         <label for="af-rubric">Marking rubric or criteria (optional)</label><textarea id="af-rubric" style="min-height:90px"></textarea>
         <div class="btns"><button class="btn" id="af-save">Save</button><button class="btn secondary" id="af-cancel">Cancel</button></div>
         <div id="af-msg"></div>
+      </div>
+      <div class="card" id="classes-card">
+        <h2>Classes</h2>
+        <p class="muted">Your teacher's slides from each class, turned into study notes. They're kept apart from your assignments.
+          The AI explains each slide, adds examples and the questions your teacher is likely to ask, and mixes in what you heard in class.</p>
+        <details id="sl-box" class="slides-box">
+          <summary><b>＋ Add a class's slides</b> <span class="muted">(Pitch, PDF, screenshots or pasted text)</span></summary>
+          <label for="sl-title">Name of the class</label>
+          <input id="sl-title" placeholder="e.g. Week 5: How streaming royalties work">
+          <label for="sl-link">Pitch link (optional, kept with your notes)</label>
+          <input id="sl-link" type="url" placeholder="https://pitch.com/...">
+          <div id="sl-link-help" class="note warn hidden"></div>
+          <label for="sl-files">Add the slides: the PDF, or screenshots of each slide</label>
+          <input id="sl-files" type="file" accept="application/pdf,.pdf,image/*" multiple>
+          <label for="sl-paste">Or paste the slide text (put <code>---</code> between slides)</label>
+          <textarea id="sl-paste" style="min-height:90px" placeholder="Slide 1: What is a brand?&#10;---&#10;Slide 2: Who are your fans?"></textarea>
+          <div class="btns"><button class="btn" id="sl-read">Read the slides</button></div>
+          <div id="sl-msg"></div>
+        </details>
+        <div id="sl-decks"></div>
+        <div id="sl-editor"></div>
       </div>
       <div class="card">
         <h2>My notes for this module <span class="saved-at" id="mv-notes-saved"></span></h2>

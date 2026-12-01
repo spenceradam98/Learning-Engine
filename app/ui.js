@@ -413,6 +413,7 @@ function openModule(key) {
     '<div class="list-item"><div><b>' + esc(a.title) + '</b><div class="muted">' + esc([a.course, a.due ? "due " + a.due : ""].filter(Boolean).join(" · ")) +
     '</div></div><button class="btn secondary" data-open="' + esc(a.id) + '">Open</button></div>').join("")
     : '<p class="muted">No assignments in this module yet. Add one and paste in the brief.</p>';
+  resetClasses();
 }
 $("mv-back").onclick = () => loadModules();
 $("mv-quiz").onclick = () => startQuiz(MOD);
@@ -456,8 +457,8 @@ $("me-suggest").onclick = async () => {
   busy(btn, false);
 };
 $("me-delete").onclick = () => {
-  const m = modules.get(MOD), n = assignments.list(MOD).length;
-  if (!confirm('Delete the module "' + m.name + '" and its questions and progress from this browser?' +
+  const m = modules.get(MOD), n = assignments.list(MOD).length, nc = E.moduleClasses(m).length;
+  if (!confirm('Delete the module "' + m.name + '" and its questions and progress' + (nc ? ", and its " + nc + " class" + (nc === 1 ? "" : "es") + " (slides and notes)," : "") + ' from this browser?' +
     (n ? " Its " + n + " assignment" + (n === 1 ? "" : "s") + " will be kept in the General folder." : ""))) return;
   modules.remove(MOD);
   MOD = null;
@@ -775,6 +776,154 @@ function showSub(name) {
   ["learn", "notes", "write", "aquiz", "brief"].forEach((s) => $("ad-" + s).classList.toggle("hidden", s !== name));
 }
 $("ad-nav").addEventListener("click", (e) => { if (e.target.dataset.sub) showSub(e.target.dataset.sub); });
+
+// ---------------------------------------------------------------- classes ---
+// A module's Classes: the teacher's slides from each class, turned into study
+// notes. Kept apart from the module's assignments.
+let SLDECK = null;
+const PITCH_HELP = "The app can't open Pitch links by itself (Pitch only shows slides inside its own page). " +
+  "Open the deck: if there's a download button, download the PDF and add it below. If not, take a screenshot of each slide " +
+  "(on a Mac: Cmd+Shift+4, then drag over the slide) and add them all below, in order.";
+$("sl-link").addEventListener("input", () => {
+  const v = $("sl-link").value.trim(), box = $("sl-link-help");
+  if (!v) { box.classList.add("hidden"); return; }
+  box.classList.remove("hidden");
+  box.className = "note " + (E.isPitchUrl(v) ? "warn" : "bad");
+  box.innerHTML = E.isPitchUrl(v) ? esc(PITCH_HELP) + ' <a href="' + esc(v) + '" target="_blank" rel="noopener noreferrer">Open the deck in Pitch ↗</a>'
+    : "That doesn't look like a Pitch link (it should start with https://pitch.com/). You can still add the slides below.";
+});
+$("sl-read").onclick = async () => {
+  const files = $("sl-files").files, pasted = $("sl-paste").value;
+  if (!(files && files.length) && !pasted.trim()) { note($("sl-msg"), "warn", "Add the PDF or screenshots of the slides, or paste their text."); return; }
+  const btn = $("sl-read"), key = MOD;
+  busy(btn, true);
+  try {
+    let texts = [];
+    if (files && files.length) texts = await E.readSlideFiles(files, (m) => { $("sl-msg").innerHTML = '<p class="muted">' + esc(m) + "</p>"; });
+    if (pasted.trim()) texts = texts.concat(E.splitSlides(pasted));
+    const deck = E.newDeck({title: $("sl-title").value, source: $("sl-link").value, slides: texts});
+    const empty = deck.slides.filter((s) => !s.text).length;
+    E.saveClass(store, key, deck);
+    $("sl-files").value = ""; $("sl-paste").value = ""; $("sl-title").value = ""; $("sl-link").value = ""; $("sl-link-help").classList.add("hidden");
+    $("sl-box").open = false;
+    $("sl-msg").innerHTML = "";
+    if (MOD !== key) return;
+    openClass(deck.id, "Read " + deck.slides.length + " slide" + (deck.slides.length === 1 ? "" : "s") + "." +
+      (empty ? " " + empty + " had no words I could read: add a line about what they showed, or leave them." : "") +
+      " Check them, add what was said in class if you like, then click Make notes.");
+  } catch (e) { note($("sl-msg"), "bad", e.message); }
+  busy(btn, false);
+};
+function openClass(id, message) {
+  flushClass();
+  SLDECK = JSON.parse(JSON.stringify(E.getClass(store, MOD, id)));
+  const d = SLDECK, hasNotes = !!(d.notes || "").trim();
+  let html = '<div class="slide-editor"><div class="list-item"><h3 style="margin:0">' + esc(d.title) + ' <span class="saved-at" id="sl-saved">saved</span></h3>' +
+    '<button class="btn secondary" id="sl-close">Close</button></div>' +
+    (d.source ? '<p class="muted" style="margin:4px 0 0"><a href="' + esc(d.source) + '" target="_blank" rel="noopener noreferrer">Open the slides ↗</a></p>' : "") +
+    (message ? '<div class="note good">' + esc(message) + "</div>" : "") +
+    '<div class="btns"><button class="btn" id="sl-make">' + (hasNotes ? "Make the notes again" : "Make notes from these slides") + "</button>" +
+    '<button class="btn secondary listen" id="sl-listen"' + (hasNotes ? "" : " disabled") + ">▶ Listen to these notes</button></div>" +
+    '<div id="sl-make-msg"></div>' +
+    '<div id="sl-notes-box"' + (hasNotes ? "" : ' class="hidden"') + '><label for="sl-notes">Notes for this class (you can edit them; they save automatically)</label>' +
+    '<textarea id="sl-notes" style="min-height:320px">' + esc(d.notes || "") + "</textarea></div>" +
+    "<details id=\"sl-slides\"" + (hasNotes ? "" : " open") + "><summary><b>Slides and what was said in class</b> <span class=\"muted\">(" + d.slides.length + " slides)</span></summary>" +
+    '<p class="muted">Fix any text that came out wrong. Under each slide you can add what your teacher or the class said: the notes will include it. You can come back and add more after class, then make the notes again.</p>';
+  d.slides.forEach((s, i) => {
+    html += '<div class="slide-item" data-i="' + i + '"><div class="list-item"><b>Slide ' + (i + 1) + '</b><button class="btn secondary" data-act="del">Remove</button></div>' +
+      '<textarea data-k="text" aria-label="Slide ' + (i + 1) + ' text" style="min-height:60px">' + esc(s.text) + "</textarea>" +
+      '<textarea data-k="remarks" aria-label="Slide ' + (i + 1) + ' class remarks" style="min-height:44px" placeholder="What was said in class about this slide (optional)">' + esc(s.remarks || "") + "</textarea></div>";
+  });
+  html += "</details></div>";
+  $("sl-editor").innerHTML = html;
+  renderClasses();
+  $("sl-editor").scrollIntoView({behavior: "smooth", block: "start"});
+}
+let classTimer = null, classMod = null;
+function flushClass() {
+  clearTimeout(classTimer);
+  if (classTimer === null || !SLDECK || !classMod) { classTimer = null; return; }
+  classTimer = null;
+  try { E.saveClass(store, classMod, SLDECK); if ($("sl-saved")) $("sl-saved").textContent = "saved"; }
+  catch (e) { if ($("sl-saved")) $("sl-saved").textContent = e.message; }
+}
+$("sl-editor").addEventListener("input", (e) => {
+  if (!SLDECK) return;
+  const box = e.target.closest(".slide-item");
+  if (box) SLDECK.slides[+box.dataset.i][e.target.dataset.k] = e.target.value;
+  else if (e.target.id === "sl-notes") SLDECK.notes = e.target.value;
+  else return;
+  if ($("sl-saved")) $("sl-saved").textContent = "saving...";
+  clearTimeout(classTimer);
+  classMod = MOD;
+  classTimer = setTimeout(flushClass, 700);
+});
+$("sl-editor").addEventListener("focusout", () => flushClass());
+window.addEventListener("pagehide", () => flushClass());
+function closeClass() { flushClass(); SLDECK = null; $("sl-editor").innerHTML = ""; renderClasses(); }
+$("sl-editor").addEventListener("click", safe(async (e) => {
+  const t = e.target;
+  if (t.dataset.act === "del") {
+    const i = +t.closest(".slide-item").dataset.i;
+    if (SLDECK.slides.length <= 1) { note($("sl-make-msg"), "warn", "A class needs at least one slide. To remove the whole class, use Delete in the list above."); return; }
+    flushClass();
+    SLDECK.slides.splice(i, 1);
+    E.saveClass(store, MOD, SLDECK);
+    openClass(SLDECK.id);
+    $("sl-slides").open = true;
+  } else if (t.id === "sl-close") {
+    closeClass();
+  } else if (t.id === "sl-listen") {
+    flushClass();
+    Speech.play("Class notes: " + SLDECK.title, SLDECK.notes || "");
+  } else if (t.id === "sl-make") {
+    if (needAI()) return;
+    flushClass();
+    if (E.classNotesEdited(SLDECK) && !confirm("You've edited these notes. Making them again replaces your edits. Continue? (Click Cancel and copy anything you want to keep first.)")) return;
+    const deck = SLDECK, key = MOD;
+    deck.slides = deck.slides.map((s) => ({text: E.cleanSlideText(s.text), remarks: String(s.remarks || "").trim()}));
+    busy(t, true);
+    const msg = $("sl-make-msg");
+    try {
+      const block = await E.slideNotes(llm(), modules.get(key), deck, (done, total) => {
+        msg.innerHTML = '<p class="thinking"></p><p class="muted">Writing your notes: part ' + Math.min(done + 1, total) + " of " + total + "...</p>";
+      });
+      const fresh = E.getClass(store, key, deck.id);  // keep any remarks typed while the AI was writing
+      fresh.notes = block; fresh.notes_made = block;
+      E.saveClass(store, key, fresh);
+      if (MOD === key && SLDECK && SLDECK.id === deck.id) openClass(deck.id, "Your notes for this class are ready below.");
+    } catch (err) { note(msg, "bad", err.message); busy(t, false); }
+  }
+}));
+function renderClasses() {
+  const decks = (MOD && modules.has(MOD) ? E.moduleClasses(modules.get(MOD)) : []).slice().reverse();
+  $("sl-decks").innerHTML = decks.length ? decks.map((d) => '<div class="list-item" data-id="' + esc(d.id) + '"><div><b>' + esc(d.title) + '</b><div class="muted">' +
+    d.slides.length + " slide" + (d.slides.length === 1 ? "" : "s") + ((d.notes || "").trim() ? " · notes made" : " · no notes yet") +
+    (d.slides.some((s) => s.remarks) ? " · with class remarks" : "") + '</div></div><div class="btns" style="margin-top:0">' +
+    (SLDECK && SLDECK.id === d.id ? '<span class="muted">open below</span>' : '<button class="btn secondary" data-act="open">Open</button>') +
+    '<button class="btn secondary" data-act="remove">Delete</button></div></div>').join("")
+    : '<p class="muted">No classes yet. Add the slides from your first class above.</p>';
+}
+$("sl-decks").addEventListener("click", (e) => {
+  const row = e.target.closest("[data-id]"), act = e.target.dataset.act;
+  if (!row || !act) return;
+  const id = row.dataset.id;
+  if (act === "open") openClass(id);
+  if (act === "remove") {
+    if (!confirm("Delete this class: its slides, your class remarks and its notes?")) return;
+    if (SLDECK && SLDECK.id === id) { SLDECK = null; clearTimeout(classTimer); classTimer = null; $("sl-editor").innerHTML = ""; }
+    E.removeClass(store, MOD, id);
+    renderClasses();
+  }
+});
+function resetClasses() {
+  flushClass();
+  SLDECK = null;
+  ["sl-msg", "sl-editor"].forEach((id) => ($(id).innerHTML = ""));
+  $("sl-link-help").classList.add("hidden");
+  $("sl-box").open = false;
+  renderClasses();
+}
 
 // --------------------------------------------------------------- settings ---
 const KEYLESS = ["auto", "chrome", "pollinations", "webllm"];

@@ -4,7 +4,7 @@
 // This mirrors the Python engine in ../engine (same data format), so backups
 // move between the two.
 
-export const APP_VERSION = "2.4.0";
+export const APP_VERSION = "2.5.0";
 
 // ---------------------------------------------------------------- settings ---
 
@@ -1235,6 +1235,243 @@ export function assignmentMarkdown(a) {
   return out.join("\n");
 }
 
+// ------------------------------------------------------------ class slides ---
+// Turns a teacher's class slides into study notes. Pitch (pitch.com) links
+// can't be read directly: the app runs in your browser, browsers don't let one
+// website read another, and Pitch draws its slides with code after the page
+// loads. So the slides come in as a PDF (Pitch's "download PDF" button, when
+// the teacher allows it), screenshots, or pasted text. The Pitch link is kept
+// with the notes so you can get back to the deck.
+
+export const PDFJS_URL = "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.min.mjs";
+export const PDFJS_WORKER_URL = "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs";
+export const TESSERACT_URL = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js";
+export const MAX_SLIDES = 60;
+export const SLIDES_PER_CALL = 3;
+const SLIDE_CHARS = 1500;
+
+export function isPitchUrl(s) {
+  try {
+    const u = new URL(String(s || "").trim());
+    return u.protocol === "https:" && /(^|\.)pitch\.com$/i.test(u.hostname);
+  } catch (e) { return false; }
+}
+// Tidies text read from a slide: drops empty lines, stray page numbers and runs of spaces.
+export function cleanSlideText(t) {
+  const lines = String(t || "").replace(/\r\n?/g, "\n").split("\n").map((l) => l.replace(/[ \t ]+/g, " ").trim())
+    .filter((l) => l && !/^\d{1,3}$/.test(l) && !/^[|•·\-–—_=~.,:;'"`]+$/.test(l));
+  const out = lines.join("\n");
+  return out.length > SLIDE_CHARS ? out.slice(0, SLIDE_CHARS) : out;
+}
+// Pasted text: slides separated by "---" lines or "Slide 3" headings, otherwise by blank lines.
+export function splitSlides(text) {
+  text = String(text || "").replace(/\r\n?/g, "\n");
+  const marker = /^\s*(?:(?:-{3,}|={3,}|\*{3,})\s*|slide\s*\d+\s*(?:[:.)\-–—]\s*(.*))?)$/i;
+  const lines = text.split("\n");
+  let parts;
+  if (lines.some((l) => marker.test(l))) {
+    parts = [];
+    let cur = [];
+    for (const l of lines) {
+      const m = l.match(marker);
+      if (m) { parts.push(cur.join("\n")); cur = m[1] ? [m[1]] : []; } else cur.push(l);
+    }
+    parts.push(cur.join("\n"));
+  } else {
+    parts = text.split(/\n\s*\n/);
+  }
+  return parts.map(cleanSlideText).filter(Boolean).slice(0, MAX_SLIDES);
+}
+
+function deckId() { return "d" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
+// A class's slides are kept in its module so you can add what was said in class later and make the notes again.
+export function newDeck(f) {
+  const slides = (f.slides || []).map((s) => typeof s === "string" ? {text: cleanSlideText(s), remarks: ""} :
+    {text: cleanSlideText(s.text), remarks: String(s.remarks || "").trim()}).filter((s) => s.text || s.remarks).slice(0, MAX_SLIDES);
+  if (!slides.length) throw new Error("No slide text found. Try screenshots of the slides, or paste the text.");
+  const source = String(f.source || "").trim();
+  return {id: deckId(), title: String(f.title || "").trim() || "Class slides", source: /^https:\/\//i.test(source) ? source : "",
+    slides, notes: "", notes_made: "", created_at: nowIso(), updated_at: nowIso()};
+}
+
+const SLIDES_SYSTEM = "You are a patient, accurate tutor for a college music student (music business, marketing and music technology). " +
+  "You turn a lecturer's sparse class slides into clear study notes. Explain in plain words with concrete examples from the real music industry. " +
+  "Never claim the lecturer said something unless the student's class remarks say so.";
+
+prompts.slideNotes = function (m, deck, batch, start, total) {
+  const ctx = m ? "Module: " + m.name + "\n" + (m.description ? "About the module: " + trim(m.description, 500) + "\n" : "") : "";
+  const slides = batch.map((s, i) => "Slide " + (start + i + 1) + ':\n"""\n' + (s.text || "(no text on this slide)") + '\n"""' +
+    (s.remarks ? "\nMy remarks from class:\n\"\"\"\n" + trim(s.remarks, 1200) + '\n"""' : "")).join("\n\n");
+  return [{role: "system", content: SLIDES_SYSTEM}, {role: "user", content: ctx +
+    'Class: "' + deck.title + '" (' + total + " slides). These are slides " + (start + 1) + "-" + (start + batch.length) + ".\n" +
+    "The lecturer gives no notes, and the slides are mostly short prompts for discussion in class, so the slide text alone is thin. " +
+    "Write study notes that explain what each slide is getting at.\n\n" +
+    "For each slide, in Markdown:\n" +
+    "### Slide N: a short title\n" +
+    "**On the slide:** the slide's key words, briefly.\n" +
+    "Then explain the idea behind the slide in 60-150 words: what it means, why it matters for someone working in music, and one concrete real-world example.\n" +
+    "If I wrote remarks from class, add **From class:** with my remarks tidied up but faithful (add nothing to them), and link your explanation to them. If I wrote none, leave this out.\n" +
+    "**Think about:** one or two questions the lecturer is likely to ask the class about this slide.\n\n" +
+    "Rules: keep facts accurate and say when something depends on the country or changes over time. A title, section or thank-you slide gets one line only. " +
+    "Use only ### headings, one per slide, and keep the slide numbers I gave. No introduction or ending.\n\n" + slides}];
+};
+prompts.slideSummary = function (deck, notes) {
+  return [{role: "system", content: SLIDES_SYSTEM}, {role: "user", content:
+    'Here are my study notes on the class "' + deck.title + '":\n"""\n' + trim(notes, 6000) + '\n"""\n\n' +
+    "Write a short overview for the top of these notes, in Markdown, with no heading:\n" +
+    "**Key takeaways:** 4 to 6 bullet points, the main ideas of the whole class.\n" +
+    "**Key terms:** up to 8 bullet points, each a term and a one-line meaning.\n" +
+    "Use only what is in the notes. Under 250 words."}];
+};
+
+// Asks the AI for notes a few slides at a time (small requests suit the free AIs).
+// m is the module (for context). onStep(done, total) reports progress. Returns the notes as Markdown.
+export async function slideNotes(llm, m, deck, onStep) {
+  const n = deck.slides.length, parts = [], calls = Math.ceil(n / SLIDES_PER_CALL) + 1;
+  onStep = onStep || (() => {});
+  for (let i = 0; i < n; i += SLIDES_PER_CALL) {
+    onStep(parts.length, calls);
+    const batch = deck.slides.slice(i, i + SLIDES_PER_CALL);
+    const text = (await llm.chat(prompts.slideNotes(m, deck, batch, i, n), {temperature: 0.4, maxTokens: 420 * batch.length + 200})).trim();
+    if (!text) throw new LLMError("The AI sent empty notes for slides " + (i + 1) + "-" + (i + batch.length) + ". Try again.");
+    parts.push(text.replace(/^#{1,2}\s+(Slide)/gim, "### $1"));
+  }
+  onStep(parts.length, calls);
+  const body = parts.join("\n\n");
+  let summary = "";
+  try { summary = (await llm.chat(prompts.slideSummary(deck, body), {temperature: 0.3, maxTokens: 500})).trim(); } catch (e) { summary = ""; }
+  onStep(calls, calls);
+  return deckNotesBlock(deck, summary, body);
+}
+export function deckNotesBlock(deck, summary, body) {
+  const out = ["## Class slides: " + deck.title];
+  if (deck.source) out.push("", "Slides: " + deck.source);
+  if (summary) out.push("", summary);
+  out.push("", body.trim());
+  return out.join("\n");
+}
+// Classes live in their module, apart from its assignments: each one keeps its
+// slides, your remarks from class and its own notes.
+export function moduleClasses(m) { return Array.isArray(m && m.classes) ? m.classes : []; }
+export function saveClass(store, moduleKey, deck) {
+  const mods = new Modules(store), m = mods.get(moduleKey);
+  m.classes = moduleClasses(m).slice();
+  deck.updated_at = nowIso();
+  const i = m.classes.findIndex((d) => d.id === deck.id);
+  if (i >= 0) m.classes[i] = deck; else m.classes.push(deck);
+  mods.save(m);
+  return deck;
+}
+export function removeClass(store, moduleKey, id) {
+  const mods = new Modules(store), m = mods.get(moduleKey);
+  m.classes = moduleClasses(m).filter((d) => d.id !== id);
+  mods.save(m);
+}
+export function getClass(store, moduleKey, id) {
+  const d = moduleClasses(new Modules(store).get(moduleKey)).find((x) => x.id === id);
+  if (!d) throw new Error("That class no longer exists.");
+  return d;
+}
+// True when you've changed the notes since the AI last wrote them.
+export function classNotesEdited(deck) { return !!(deck.notes && deck.notes.trim() && deck.notes !== deck.notes_made); }
+export function classText(d) {
+  const out = ["# " + d.title, ""];
+  if (d.source) out.push("Slides: " + d.source, "");
+  if (d.notes) out.push(d.notes.replace(/^## Class slides: .*\n+/, ""), "");
+  out.push("## The slides", "");
+  d.slides.forEach((sl, i) => {
+    out.push("### Slide " + (i + 1), "", sl.text || "(no text)", "");
+    if (sl.remarks) out.push("From class: " + sl.remarks, "");
+  });
+  return out.join("\n");
+}
+function validClass(d) {
+  return d && typeof d === "object" && typeof d.id === "string" && Array.isArray(d.slides) ? {
+    id: d.id.slice(0, 40), title: String(d.title || "Class slides").slice(0, 200), source: /^https:\/\//i.test(String(d.source || "")) ? String(d.source) : "",
+    slides: d.slides.filter((x) => x && typeof x === "object").slice(0, MAX_SLIDES).map((x) => ({text: String(x.text || ""), remarks: String(x.remarks || "")})),
+    notes: String(d.notes || ""), notes_made: String(d.notes_made || ""), created_at: d.created_at || nowIso(), updated_at: d.updated_at || nowIso()} : null;
+}
+
+// Screenshots: sorted by file name, which for Mac screenshots is the order you took them.
+export function sortSlideFiles(files) {
+  return Array.from(files).sort((x, y) => String(x.name).localeCompare(String(y.name), undefined, {numeric: true, sensitivity: "base"}));
+}
+
+// Reading slides in the browser. PDF text is read with PDF.js; screenshots, and PDF
+// pages that are pictures, are read with Tesseract (text recognition on this
+// computer). Both libraries are pinned versions from jsDelivr, loaded only when used.
+let pdfjsLib = null, ocrWorker = null;
+async function loadPdfjs(importer) {
+  if (pdfjsLib) return pdfjsLib;
+  const lib = await (importer || ((u) => import(u)))(PDFJS_URL);
+  lib.GlobalWorkerOptions.workerSrc = PDFJS_WORKER_URL;
+  pdfjsLib = lib;
+  return lib;
+}
+function loadScript(url) {
+  return new Promise((resolve, reject) => {
+    const s = document.createElement("script");
+    s.src = url; s.async = true; s.crossOrigin = "anonymous";
+    s.onload = resolve;
+    s.onerror = () => reject(new Error("Couldn't load the text reader. Check your internet connection and try again."));
+    document.head.appendChild(s);
+  });
+}
+async function getOcr(onProgress) {
+  if (ocrWorker) return ocrWorker;
+  if (!globalThis.Tesseract) await loadScript(TESSERACT_URL);
+  onProgress && onProgress("Getting the text reader ready (first time only)...");
+  ocrWorker = await globalThis.Tesseract.createWorker("eng", 1, {
+    workerPath: "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js",
+    corePath: "https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1",
+    langPath: "https://cdn.jsdelivr.net/npm/@tesseract.js-data/eng@1.0.0/4.0.0_best_int",
+  });
+  return ocrWorker;
+}
+async function ocr(image, onProgress) {
+  const w = await getOcr(onProgress);
+  const r = await w.recognize(image);
+  return cleanSlideText(r.data.text);
+}
+// Returns one text per slide. onProgress(message) shows what's happening.
+export async function readSlideFiles(files, onProgress) {
+  onProgress = onProgress || (() => {});
+  const out = [];
+  for (const f of sortSlideFiles(files)) {
+    if (out.length >= MAX_SLIDES) break;
+    const isPdf = /pdf$/i.test(f.type) || /\.pdf$/i.test(f.name);
+    if (isPdf) {
+      onProgress("Opening " + f.name + "...");
+      const lib = await loadPdfjs();
+      let doc;
+      try { doc = await lib.getDocument({data: new Uint8Array(await f.arrayBuffer())}).promise; } catch (e) {
+        throw new Error("Couldn't open " + f.name + ". Is it a PDF? (" + ((e && e.message) || e) + ")");
+      }
+      for (let p = 1; p <= doc.numPages && out.length < MAX_SLIDES; p++) {
+        onProgress("Reading slide " + p + " of " + doc.numPages + "...");
+        const page = await doc.getPage(p);
+        const tc = await page.getTextContent();
+        let text = cleanSlideText(tc.items.map((it) => (it.str || "") + (it.hasEOL ? "\n" : " ")).join(""));
+        if (text.replace(/\W/g, "").length < 8) {  // the page is a picture: read the words in it
+          const vp = page.getViewport({scale: 2});
+          const c = document.createElement("canvas");
+          c.width = Math.ceil(vp.width); c.height = Math.ceil(vp.height);
+          await page.render({canvasContext: c.getContext("2d"), viewport: vp}).promise;
+          onProgress("Reading the words in slide " + p + " of " + doc.numPages + " (it's a picture)...");
+          text = await ocr(c, onProgress);
+        }
+        out.push(text);
+      }
+    } else if (/^image\//i.test(f.type) || /\.(png|jpe?g|webp|gif|bmp)$/i.test(f.name)) {
+      onProgress("Reading the words in " + f.name + "...");
+      out.push(await ocr(f, onProgress));
+    } else {
+      throw new Error(f.name + " isn't a PDF or a picture. Add the PDF of the slides, or screenshots.");
+    }
+  }
+  return out;
+}
+
 // ----------------------------------------------------------------- topics ---
 
 // ---------------------------------------------------------------- modules ---
@@ -1848,6 +2085,13 @@ export function moduleFiles(store, onlyKey) {
     used.add(folder);
     files.push({path: folder + "/About this module.txt", text: moduleText(m)});
     for (const a of asg.list(m.key)) files.push({path: folder + "/Assignments/" + safeName(a.title) + ".txt", text: assignmentMarkdown(a)});
+    const names = new Set();
+    for (const d of moduleClasses(m)) {
+      let n = safeName(d.title);
+      while (names.has(n)) n += " (2)";
+      names.add(n);
+      files.push({path: folder + "/Classes/" + n + ".txt", text: classText(d)});
+    }
   }
   return files;
 }
@@ -1903,7 +2147,7 @@ export function importBackup(store, data) {
     if (!SAFE_KEY.test(k) || k.startsWith(ASSIGNMENT_PREFIX) || !m || typeof m !== "object" || !String(m.name || "").trim()) continue;
     have[k] = {key: k, name: String(m.name).trim().slice(0, 120), description: String(m.description || "").slice(0, 500),
       notes: String(m.notes || ""), my_notes: String(m.my_notes || ""), subtopics: cleanSubtopics(m.subtopics || []),
-      created_at: m.created_at || nowIso()};
+      classes: (Array.isArray(m.classes) ? m.classes : []).map(validClass).filter(Boolean), created_at: m.created_at || nowIso()};
     counts.modules++;
   }
   // Banks, and assignment folders from the terminal version, that have no module yet get one.
