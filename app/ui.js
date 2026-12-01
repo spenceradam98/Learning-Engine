@@ -634,13 +634,14 @@ function updateStep(i, mi, change) {
 // Draws one lesson with its buttons. `streaming` leaves room for text still arriving.
 function renderLesson(i) {
   const box = conceptBox(i), c = ASSIGN.concepts[i], msgs = (ASSIGN.lessons || {})[c.name] || [];
-  const saved = E.lessonSaved(ASSIGN, c.name), partly = ((ASSIGN.saved_lessons || {})[c.name] || 0) > 0;
+  const saved = E.lessonSaved(ASSIGN, c.name), partly = E.lessonPartlySaved(ASSIGN, c.name);
   const lesson = box.querySelector(".lesson");
   lesson.innerHTML = '<div class="chat lesson-body">' + lessonHtml(msgs) + "</div>" +
     '<div class="row"><div><input class="follow" placeholder="Ask a follow-up question..."></div>' +
     '<div style="flex:0 0 auto"><button class="btn secondary" data-act="ask">Ask</button></div></div>' +
     '<div class="btns"><button class="btn" data-act="save"' + (saved ? " disabled" : "") + ">" +
     (saved ? "✓ Saved in my notes" : partly ? "Add the new part to my notes" : "Save to my notes") + "</button>" +
+    (saved ? '<button class="btn secondary" data-act="save-again" title="Adds another copy of this lesson to your notes">Add to my notes again</button>' : "") +
     '<button class="btn secondary" data-act="listen">▶ Listen</button>' +
     '<button class="btn secondary" data-act="slides">Make teaching slides</button>' +
     '<button class="btn secondary" data-act="again">Teach me again</button></div><div class="lesson-msg"></div>';
@@ -671,6 +672,8 @@ $("ad-concepts").addEventListener("click", async (e) => {
     saveLessonToNotes(i);
   } else if (act === "slides") {
     slidesFromLessons(ASSIGN.id, [c.name]);
+  } else if (act === "save-again") {
+    saveLessonToNotes(i, true);
   } else if (act === "listen") {
     const msgs = (ASSIGN.lessons || {})[c.name] || [];
     Speech.play(c.name, ["# " + c.name].concat(msgs.map((m) => m.role === "user" ? "You asked: " + m.content : m.steps ? E.lessonListenText(m) : m.content)).join("\n\n"));
@@ -693,11 +696,11 @@ $("ad-concepts").addEventListener("click", async (e) => {
 $("ad-concepts").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && e.target.classList.contains("follow")) askFollowup(+e.target.closest(".concept").dataset.i);
 });
-function saveLessonToNotes(i) {
+function saveLessonToNotes(i, again) {
   flushNotes();  // keep anything typed in the notes box a moment ago
   const c = ASSIGN.concepts[i];
   let added = 0;
-  saveAssign((a) => { added = E.lessonToNotes(a, c.name); });
+  saveAssign((a) => { added = E.lessonToNotes(a, c.name, {again: !!again}); });
   $("aw-notes").value = ASSIGN.notes || "";
   $("aw-notes-saved").textContent = "saved";
   renderLesson(i);
@@ -807,6 +810,14 @@ async function runTeachAll() {
   const sb = $("ta-msg").querySelector("[data-ta-save]");
   if (sb) sb.onclick = saveAllToNotes;
 }
+// The notes may have changed (cleared or edited), so redraw the "saved" buttons from them.
+function refreshLessonButtons() {
+  flushNotes();
+  reloadAssign();
+  if (!TA) $("ta-msg").innerHTML = "";  // an old "Added to your notes" may no longer be true
+  renderTeachAll();
+  document.querySelectorAll("#ad-concepts .concept").forEach((box) => { if (!box.querySelector(".lesson").classList.contains("hidden") && box.querySelector(".lesson-body")) renderLesson(+box.dataset.i); });
+}
 function saveAllToNotes() {
   flushNotes();  // keep anything typed in the notes box a moment ago
   let added = [];
@@ -848,6 +859,14 @@ async function teach(i) {
     lesson.insertAdjacentHTML("beforeend", '<div class="btns"><button class="btn secondary" data-act="show">Show my saved lesson</button></div>');
   }
 }
+// The step you're on when you ask a follow-up, so it's saved under that step in
+// your notes. Nothing once the lesson is finished (it then goes after the recap).
+function followupStep(history) {
+  const m = history.find((x) => x.steps);
+  if (!m) return {};
+  const shown = Math.min(m.shown || 1, m.steps.length), answers = m.answers || {};
+  return shown >= m.steps.length && answers[m.steps.length - 1] != null ? {} : {step: shown - 1};
+}
 async function askFollowup(i) {
   const box = conceptBox(i), input = box.querySelector(".follow");
   const q = input ? input.value.trim() : "";
@@ -855,10 +874,11 @@ async function askFollowup(i) {
   input.value = "";
   const c = ASSIGN.concepts[i], out = box.querySelector(".lesson-body");
   const history = ((reloadAssign().lessons || {})[c.name] || []).slice();
+  const step = followupStep(history);
   out.insertAdjacentHTML("beforeend", '<div class="me">' + esc(q) + "</div>");
   box.querySelectorAll("button").forEach((b) => busy(b, true));
   const text = await streamTo(() => llm().stream(E.prompts.followup(ASSIGN, c, history, q), {temperature: 0.6, maxTokens: 450}), out, true);
-  if (text) saveAssign((a) => { a.lessons = a.lessons || {}; a.lessons[c.name] = history.concat([{role: "user", content: q}, {role: "assistant", content: text}]); });
+  if (text) saveAssign((a) => { a.lessons = a.lessons || {}; a.lessons[c.name] = history.concat([Object.assign({role: "user", content: q}, step), Object.assign({role: "assistant", content: text}, step)]); });
   box.querySelectorAll("button").forEach((b) => busy(b, false));
   if (text) renderLesson(i);
 }
@@ -1330,6 +1350,7 @@ $("td-listen").onclick = () => {
 };
 
 function showSub(name) {
+  if (name === "learn" && ASSIGN) refreshLessonButtons();
   document.querySelectorAll("#ad-nav button").forEach((b) => b.classList.toggle("active", b.dataset.sub === name));
   ["learn", "todo", "res", "notes", "write", "aquiz", "brief"].forEach((s) => $("ad-" + s).classList.toggle("hidden", s !== name));
 }

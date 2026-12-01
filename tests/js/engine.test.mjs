@@ -452,7 +452,7 @@ test("a lesson can be saved into the assignment's notes without doubling up", ()
   a.lessons["Gain staging"].push({role: "user", content: "Why?"}, {role: "assistant", content: "To avoid clipping."});
   assert.ok(!E.lessonSaved(a, "Gain staging"));
   assert.equal(E.lessonToNotes(a, "Gain staging"), 2);
-  assert.match(a.notes, /## Lesson: Gain staging \(continued\)\n\nQ: Why\?\n\nTo avoid clipping\.\n$/);
+  assert.match(a.notes, /## Lesson: Gain staging\n\n\*\*Gain\*\* sets the level\.\n\nQ: Why\?\n\nTo avoid clipping\.\n$/);
   assert.equal((a.notes.match(/sets the level/g) || []).length, 1);
   // Two lessons for different concepts both stay in the notes.
   a.lessons["Feedback"] = [{role: "assistant", content: "Feedback is a loop."}];
@@ -963,6 +963,74 @@ test("teachOne falls back to a plain lesson when the step format fails", async (
   assert.equal(msg.role, "assistant");
   assert.ok(!msg.steps);
   assert.equal(msg.content, "A plain lesson.");
+});
+
+test("clearing the notes lets lessons be added again", () => {
+  const a = taAssign();
+  a.lessons.One = [{role: "assistant", content: "Lesson one"}];
+  a.lessons.Two = [{role: "assistant", content: "Lesson two"}, {role: "user", content: "Why?"}, {role: "assistant", content: "Because."}];
+  a.notes = "";
+  assert.deepEqual(E.allLessonsToNotes(a), ["One", "Two"]);
+  assert.ok(E.allLessonsSaved(a));
+  a.notes = "";  // cleared by hand
+  assert.ok(!E.lessonSaved(a, "One") && !E.allLessonsSaved(a));
+  assert.deepEqual(E.allLessonsToNotes(a), ["One", "Two"]);
+  assert.match(a.notes, /^## Lesson: One\n\nLesson one\n\n## Lesson: Two\n\nLesson two\n\nQ: Why\?\n\nBecause\.\n$/);
+  // Deleting one lesson from the notes makes just that one addable, back in its place.
+  a.notes = a.notes.replace("## Lesson: One\n\nLesson one\n\n", "My thoughts.\n\n");
+  assert.ok(!E.lessonSaved(a, "One") && E.lessonSaved(a, "Two"));
+  assert.deepEqual(E.allLessonsToNotes(a), ["One"]);
+  assert.match(a.notes, /^My thoughts\.\n\n## Lesson: One\n\nLesson one\n\n## Lesson: Two/);
+  // A small tidy-up of saved text doesn't make it look unsaved while its heading is there.
+  a.notes = a.notes.replace("Lesson two", "Lesson two (tidied)");
+  assert.ok(E.lessonSaved(a, "Two"));
+  // Adding again anyway puts a second copy right after the first.
+  assert.equal(E.lessonToNotes(a, "One", {again: true}), 1);
+  assert.equal((a.notes.match(/## Lesson: One\n/g) || []).length, 2);
+  assert.ok(a.notes.lastIndexOf("## Lesson: One") < a.notes.indexOf("## Lesson: Two"));
+});
+
+test("follow-ups go under their own lesson and step, not at the bottom", () => {
+  const m = {role: "assistant", content: E.lessonStepsMarkdown({steps: [step(1), step(2), step(3)], recap: "Recap."}),
+    steps: [step(1), step(2), step(3)], recap: "Recap.", shown: 1, answers: {}};
+  const a = taAssign();
+  a.notes = "My own note";
+  a.lessons.One = [m];
+  a.lessons.Two = [{role: "assistant", content: "Lesson two"}];
+  E.allLessonsToNotes(a);
+  // Asked while on step 1, then while on step 2, then after the recap.
+  a.lessons.One.push({role: "user", content: "Step one doubt?", step: 0}, {role: "assistant", content: "Answer one.", step: 0});
+  a.lessons.One.push({role: "user", content: "Step two doubt?", step: 1}, {role: "assistant", content: "Answer two.", step: 1});
+  assert.ok(!E.lessonSaved(a, "One") && E.lessonPartlySaved(a, "One") && !E.allLessonsSaved(a));
+  assert.deepEqual(E.allLessonsToNotes(a), ["One"]);
+  a.lessons.One.push({role: "user", content: "Another on step one?", step: 0}, {role: "assistant", content: "Answer three.", step: 0});
+  a.lessons.One.push({role: "user", content: "Old style, no step?"}, {role: "assistant", content: "Answer four."});
+  assert.equal(E.lessonToNotes(a, "One"), 4);
+  const n = a.notes, at = (s) => { const i = n.indexOf(s); assert.ok(i >= 0, s); return i; };
+  assert.ok(at("My own note") < at("## Lesson: One"));
+  assert.ok(at("### Step 1") < at("Q: Step one doubt?") && at("Answer one.") < at("Q: Another on step one?") && at("Answer three.") < at("### Step 2"));
+  assert.ok(at("### Step 2") < at("Q: Step two doubt?") && at("Answer two.") < at("### Step 3"));
+  assert.ok(at("### Recap") < at("Q: Old style, no step?") && at("Answer four.") < at("## Lesson: Two"));
+  assert.equal(n.indexOf("(continued)"), -1);
+  assert.ok(E.lessonSaved(a, "One") && E.allLessonsSaved(a));
+  // Clearing and adding again rebuilds the lesson with each follow-up in place.
+  a.notes = "";
+  E.allLessonsToNotes(a);
+  assert.equal(a.notes, n.replace(/^My own note\n\n/, ""));
+});
+
+test("notes saved the old way (follow-ups at the bottom) still count as saved", () => {
+  const a = taAssign();
+  a.lessons.One = [{role: "assistant", content: "Lesson one"}, {role: "user", content: "Why?"}, {role: "assistant", content: "Because."}];
+  a.lessons.Two = [{role: "assistant", content: "Lesson two"}];
+  a.saved_lessons = {One: 3, Two: 1};
+  a.notes = "## Lesson: One\n\nLesson one\n\n## Lesson: Two\n\nLesson two\n\n## Lesson: One (continued)\n\nQ: Why?\n\nBecause.\n";
+  assert.ok(E.allLessonsSaved(a));
+  assert.deepEqual(E.allLessonsToNotes(a), []);
+  // A new follow-up goes into the first section, not after the old "continued" one.
+  a.lessons.One.push({role: "user", content: "And?"}, {role: "assistant", content: "Also this."});
+  E.lessonToNotes(a, "One");
+  assert.ok(a.notes.indexOf("Q: And?") < a.notes.indexOf("## Lesson: Two"));
 });
 
 test("allLessonsToNotes saves every lesson in concept order, once", () => {
