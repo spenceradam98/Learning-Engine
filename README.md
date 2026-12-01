@@ -207,6 +207,16 @@ Open an assignment and go to its **To-do list** tab.
 
 The app doesn't open your Padlet boards; it reminds you what the brief says to do on them.
 
+## Videos and links: recommended lessons
+
+Each module has a **Videos and links** card, and each assignment has a **Videos & links** tab.
+
+- **Recommended searches.** Each topic has a **▶ YouTube** button, plus Wikipedia, Khan Academy and Google Scholar. These are search links, not individual videos: the AI can make up video addresses that don't exist, so it only suggests *what to search for*, and every link opens real, current results. Without the AI they come from the module's subtopics (or the assignment's key concepts); **Suggest with AI** tailors them to your notes, classes and assignment briefs (for an assignment: the brief, rubric and to-do list).
+- **Per task.** Every to-do task has a **▶ Find a lesson** link. After **Suggest with AI** on the assignment, each task gets a search written for it; edit a task and its link follows the new wording.
+- **Per concept.** Each key concept on the Learn tab has a **▶ Videos** button.
+- **My saved links.** Found a good video or page? Save it (web address, title, note) to the module or assignment. Edit or delete it any time. Saved links are in backups and in the .zip folders.
+- **Optional: actual videos.** Add a free YouTube Data API key in **Settings > YouTube videos** and each topic gets **Show top videos**, listing real videos from YouTube's own search that you can save in one click. The key stays in this browser and is never put in backups.
+
 ## Assignments: coaching, not ghost-writing
 
 The writing coach is built to help you write **your own** assignment. It explains concepts, suggests a structure as headings with guiding questions, gives hints when you're stuck, and gives feedback on your draft against the brief and rubric. It's instructed never to write paragraphs of the assignment for you or rewrite your text.

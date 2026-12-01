@@ -173,6 +173,10 @@
         <div id="sl-decks"></div>
         <div id="sl-editor"></div>
       </div>
+      <div class="card" id="mv-res-card">
+        <h2>Videos and links</h2>
+        <div id="mv-res"></div>
+      </div>
       <div class="card">
         <h2>My notes for this module <span class="saved-at" id="mv-notes-saved"></span></h2>
         <div class="btns" style="margin-top:0"><button class="btn secondary listen" id="mv-notes-listen">▶ Listen to my notes</button></div>
@@ -188,6 +192,7 @@
         <nav id="ad-nav" style="margin:8px 0 0">
           <button data-sub="learn" class="active">Learn</button>
           <button data-sub="todo" id="ad-todo-tab">To-do list</button>
+          <button data-sub="res">Videos &amp; links</button>
           <button data-sub="notes">My notes</button>
           <button data-sub="write">Writing coach</button>
           <button data-sub="aquiz">Quiz</button>
@@ -211,6 +216,10 @@
           <div style="flex:0 0 auto"><button class="btn secondary" id="td-add">Add task</button></div></div>
         <div class="btns"><button class="btn secondary listen" id="td-listen">▶ Listen to my to-do list</button>
           <button class="btn secondary" id="td-clear">Remove ticked tasks</button></div>
+      </div>
+      <div class="card hidden" id="ad-res">
+        <h3 style="margin-top:0">Videos and links for this assignment</h3>
+        <div id="ad-res-body"></div>
       </div>
       <div class="card hidden" id="ad-notes">
         <h3 style="margin-top:0">My notes <span class="saved-at" id="aw-notes-saved"></span></h3>
@@ -280,6 +289,20 @@
           <button class="btn secondary" id="set-forget">Remove my key from this browser</button></div>
         <div id="adv-msg"></div>
       </details>
+    </div>
+    <div class="card" id="yt-card">
+      <h2>YouTube videos (optional)</h2>
+      <p class="muted">Without this, <b>Videos and links</b> gives you YouTube searches made for each module, assignment and task. They always work and need nothing.
+        With a free YouTube Data API key, it can also list the actual top videos for each search, so you can save one in a click.</p>
+      <details><summary class="muted">How to get a free key (about 5 minutes)</summary>
+        <ol class="muted"><li>Go to <a href="https://console.cloud.google.com/apis/library/youtube.googleapis.com" target="_blank" rel="noopener noreferrer">YouTube Data API v3 in Google Cloud</a> and sign in with a Google account.</li>
+          <li>Create a project if it asks, then click <b>Enable</b>.</li>
+          <li>Open <b>Credentials</b>, click <b>Create credentials</b> &gt; <b>API key</b>, and copy it here.</li>
+          <li>It's free: about 100 video searches a day. It's saved only in this browser and never put in backups.</li></ol></details>
+      <div class="row" style="margin-top:8px"><div><label for="yt-key">YouTube API key</label><input id="yt-key" type="password" autocomplete="off" spellcheck="false"></div>
+        <div style="flex:0 0 auto"><button class="btn" id="yt-save">Save key</button></div>
+        <div style="flex:0 0 auto"><button class="btn secondary" id="yt-forget">Remove</button></div></div>
+      <div id="yt-msg"></div>
     </div>
     <div class="card" id="theme-card">
       <h2>Look: choose a theme</h2>

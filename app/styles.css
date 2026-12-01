@@ -149,3 +149,20 @@ label.check input[type=radio] { margin-top: 4px; align-self: flex-start; }
 .todo .todo-ctl button { background: none; border: 0; color: var(--muted); font: inherit; cursor: pointer; padding: 2px 6px; border-radius: 6px; }
 .todo .todo-ctl button:hover:not(:disabled) { background: var(--chip); color: var(--text); }
 .todo .todo-ctl button:disabled { opacity: .3; cursor: default; }
+
+/* Videos and links */
+.res-topic { border-bottom: 1px solid var(--line); padding: 8px 0; }
+.res-topic .list-item { border-bottom: 0; padding: 0; }
+.res-more { font-size: 14px; color: var(--muted); margin-top: 4px; }
+.res-more a, .res-link a, .res-video a { color: var(--accent); }
+.res-videos .list-item { padding: 6px 0 6px 12px; border-left: 3px solid var(--accent); border-bottom: 0; margin-top: 6px; }
+.res-link, .res-video > div { min-width: 0; overflow-wrap: anywhere; }
+.res-form { margin-top: 12px; }
+.res-tip { margin-top: 10px; }
+a.btn { display: inline-block; text-decoration: none; background: var(--accent); color: var(--accent-text); border-radius: 8px;
+        padding: 9px 16px; font-weight: 600; white-space: nowrap; flex: 0 0 auto; }
+a.btn.secondary { background: var(--chip); color: var(--text); }
+a.btn.small { padding: 6px 12px; }
+button.linkish { background: none; border: 0; padding: 0; font: inherit; color: var(--accent); cursor: pointer; text-decoration: underline; }
+.todo .find-lesson { color: var(--accent); text-decoration: none; font-weight: 600; }
+.todo .find-lesson:hover { text-decoration: underline; }
