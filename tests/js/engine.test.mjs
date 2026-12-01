@@ -706,3 +706,75 @@ test("screenshots are read in the order they were taken", () => {
   const files = [{name: "Screenshot 10.png"}, {name: "Screenshot 2.png"}, {name: "screenshot 1.png"}];
   assert.deepEqual(E.sortSlideFiles(files).map((f) => f.name), ["screenshot 1.png", "Screenshot 2.png", "Screenshot 10.png"]);
 });
+
+const PADLET_BRIEF = "Composition task 3: Ostinato piece\n\nCriteria:\n1. Compose a 16-bar piece built on an ostinato using Chrome Music Lab Song Maker.\n" +
+  "2. Use at least two contrasting textures.\n3. Post a link to your piece on the class Padlet with a 100-word reflection.\n4. Comment on two classmates' Padlet posts.";
+
+test("apps named in a brief are found in the order they appear", () => {
+  assert.deepEqual(E.detectTools(PADLET_BRIEF), ["Chrome Music Lab", "Song Maker", "Padlet"]);
+  assert.deepEqual(E.detectTools("Write an essay about rhythm."), []);
+});
+
+test("a to-do list is made from the brief, with each required app as its own task", async () => {
+  const st = new E.Store(), asg = new E.Assignments(st);
+  const a = asg.add({title: "Ostinato piece", brief: PADLET_BRIEF, module: "composition"});
+  assert.deepEqual(a.todos, []);
+  const llm = {chatJson: async (msgs, schema, validate) => {
+    assert.match(msgs[1].content, /One task for each criterion/);
+    assert.match(msgs[1].content, /each needs its own task: Chrome Music Lab, Song Maker, Padlet/);
+    return validate({tasks: [
+      {task: "Compose a 16-bar ostinato piece in Song Maker", criterion: "Criterion 1", tool: "Chrome Music Lab"},
+      {task: "Use two contrasting textures", criterion: "Criterion 2", tool: "none"},
+      {task: "Use two contrasting textures", criterion: "duplicate"},
+      "Check the brief and hand in",
+    ]});
+  }};
+  const res = await E.makeTodos(llm, asg, a);
+  const saved = asg.get(a.id).todos;
+  assert.equal(res.added, saved.length);
+  assert.deepEqual(saved.map((t) => t.text), ["Compose a 16-bar ostinato piece in Song Maker", "Use two contrasting textures",
+    "Use Padlet as the brief asks (check exactly what to post or make there)", "Check the brief and hand in"]);
+  assert.equal(saved[0].tool, "Chrome Music Lab");
+  assert.equal(saved[1].tool, "");
+  assert.equal(saved[2].tool, "Padlet");
+  assert.ok(saved.every((t) => t.id && t.done === false && t.ai === true));
+});
+
+test("to-do lists can be ticked, edited, reordered and remade without losing your changes", () => {
+  const a = {brief_text: PADLET_BRIEF, todos: []};
+  E.mergeTodos(a, [{text: "Task one"}, {text: "Task two"}, {text: "Task three"}]);
+  const [one, two, three] = a.todos;
+  E.todoOps.toggle(a, one.id);
+  E.todoOps.edit(a, two.id, "  Task two, my way ");
+  const mine = E.todoOps.add(a, "Ask about the Padlet link");
+  assert.equal(mine.tool, "Padlet");
+  assert.ok(E.todoOps.move(a, mine.id, -1));
+  assert.ok(!E.todoOps.move(a, one.id, -1));
+  assert.deepEqual(a.todos.map((t) => t.text), ["Task one", "Task two, my way", "Ask about the Padlet link", "Task three"]);
+  assert.deepEqual(E.todoCounts(a), {done: 1, total: 4});
+  assert.throws(() => E.todoOps.add(a, "   "), /Type the task/);
+  assert.throws(() => E.todoOps.edit(a, one.id, ""), /can't be empty/);
+  // Remaking: ticked and hand-made tasks stay, the untouched AI task is replaced.
+  const res = E.mergeTodos(a, [{text: "Task one"}, {text: "Brand new task"}]);
+  assert.deepEqual(res, {added: 1, kept: 3});
+  assert.deepEqual(a.todos.map((t) => t.text), ["Task one", "Task two, my way", "Ask about the Padlet link", "Brand new task"]);
+  assert.ok(a.todos[0].done);
+  assert.ok(!a.todos.some((t) => t.id === three.id));
+  E.todoOps.remove(a, mine.id);
+  assert.equal(E.todoOps.clearDone(a), 1);
+  assert.deepEqual(a.todos.map((t) => t.text), ["Task two, my way", "Brand new task"]);
+});
+
+test("a basic to-do list can be made from the brief without the AI, and is in the export", () => {
+  const a = {title: "Ostinato piece", brief_text: PADLET_BRIEF, rubric_text: "", todos: []};
+  E.mergeTodos(a, E.todosFromBriefText(a));
+  const texts = a.todos.map((t) => t.text);
+  assert.equal(texts.length, 5);
+  assert.match(texts[0], /^Compose a 16-bar piece/);
+  assert.match(texts[2], /class Padlet/);
+  assert.equal(a.todos[2].tool, "Padlet");
+  assert.equal(a.todos[3].tool, "Padlet");
+  assert.match(texts[4], /hand it in/);
+  E.todoOps.toggle(a, a.todos[0].id);
+  assert.match(E.assignmentMarkdown(a), /## To-do list\n\n- \[x\] Compose a 16-bar[^\n]*\(Chrome Music Lab\)\n- \[ \] Use at least two/);
+});

@@ -1090,7 +1090,7 @@ export class Assignments {
     while (all[id]) id = base + "-" + n++;
     const a = {id, title: f.title.trim(), course: (f.course || "").trim(), due: (f.due || "").trim(),
       brief_text: f.brief.trim(), rubric_text: (f.rubric || "").trim(), concepts: [], outline: "", drafts: [],
-      working_draft: "", notes: "", lessons: {}, hints: [], created_at: nowIso(),
+      working_draft: "", notes: "", lessons: {}, hints: [], todos: [], created_at: nowIso(),
       module: new Modules(this.store).has(f.module) ? f.module : ensureGeneralModule(this.store)};
     this.save(a);
     return a;
@@ -1119,6 +1119,178 @@ export async function concepts(llm, assignments, a, refresh) {
   a.concepts = await llm.chatJson(prompts.concepts(a), CONCEPTS_SCHEMA, validateConcepts, {temperature: 0.3, maxTokens: 500});
   assignments.save(a);
   return a.concepts;
+}
+
+// ------------------------------------------------------- to-do lists ---
+// A tickable checklist made from the brief: one task per criterion or
+// requirement, with any app the brief says to use (Padlet, Chrome Music Lab...)
+// as a task of its own. Items you add or edit are yours: re-making the list from
+// the brief never removes them, or anything you've ticked.
+
+// Apps teachers often require. `re` is matched against the brief.
+export const KNOWN_TOOLS = [
+  {name: "Padlet", re: /\bpadlet\b/i},
+  {name: "Chrome Music Lab", re: /\bchrome\s*music\s*lab\b/i},
+  {name: "Song Maker", re: /\bsong\s*maker\b/i},
+  {name: "BandLab", re: /\bband\s*lab\b/i},
+  {name: "Soundtrap", re: /\bsoundtrap\b/i},
+  {name: "GarageBand", re: /\bgarage\s*band\b/i},
+  {name: "Logic Pro", re: /\blogic\s*pro\b/i},
+  {name: "Ableton Live", re: /\bableton\b/i},
+  {name: "FL Studio", re: /\bfl\s*studio\b/i},
+  {name: "MuseScore", re: /\bmuse\s*score\b/i},
+  {name: "Noteflight", re: /\bnoteflight\b/i},
+  {name: "Flat.io", re: /\bflat\.io\b/i},
+  {name: "Sibelius", re: /\bsibelius\b/i},
+  {name: "Audacity", re: /\baudacity\b/i},
+  {name: "Google Classroom", re: /\bgoogle\s*classroom\b/i},
+  {name: "Google Slides", re: /\bgoogle\s*slides\b/i},
+  {name: "Google Docs", re: /\bgoogle\s*docs?\b/i},
+  {name: "Microsoft Teams", re: /\b(microsoft|ms)\s*teams\b/i},
+  {name: "Flip", re: /\bflipgrid\b/i},
+  {name: "YouTube", re: /\byoutube\b/i},
+  {name: "SoundCloud", re: /\bsoundcloud\b/i},
+];
+// The apps the brief (or rubric) names, in the order they first appear.
+export function detectTools(text) {
+  text = text || "";
+  return KNOWN_TOOLS.map((t) => ({name: t.name, at: text.search(t.re)})).filter((t) => t.at >= 0)
+    .sort((x, y) => x.at - y.at).map((t) => t.name);
+}
+
+const TODO_SCHEMA = {type: "object", properties: {tasks: {type: "array", minItems: 1, maxItems: 25, items: {
+  type: "object", properties: {task: {type: "string"}, criterion: {type: "string"}, tool: {type: "string"}}, required: ["task"]}}},
+  required: ["tasks"]};
+
+prompts.todos = function (a, tools) {
+  return [{role: "system", content: "You turn assignment briefs into clear to-do lists for a college student. You reply only with JSON."},
+    {role: "user", content: prompts.brief(a) +
+      "\nMake a to-do list from this brief" + (a.rubric_text ? " and rubric" : "") + ". Rules:\n" +
+      "- One task for each criterion, requirement or deliverable the brief asks for. Don't skip any, and don't invent requirements it doesn't state.\n" +
+      "- Each task is one short action the student can tick off, starting with a verb (under 20 words). Keep any numbers the brief gives: lengths, word counts, bars, dates, file types.\n" +
+      "- If the brief says to use an app or website (for example Padlet or Chrome Music Lab), give using it its own task, say exactly what to do there (post, upload, comment...), and put the app's name in \"tool\".\n" +
+      "- Put tasks in a sensible working order, ending with checking against the brief and handing in.\n" +
+      "- \"criterion\" is a few words quoting or naming the part of the brief the task comes from.\n" +
+      "- Don't do the work: no answers, no sample writing, just the tasks.\n" +
+      (tools.length ? "The brief mentions these apps, so each needs its own task: " + tools.join(", ") + ".\n" : "") +
+      'Reply ONLY with JSON like: {"tasks": [{"task": "Compose a 16-bar melody in C major", "criterion": "Criterion 1: melody", "tool": ""}, ' +
+      '{"task": "Post your recording and a short reflection on the class Padlet", "criterion": "Submission", "tool": "Padlet"}]}'}];
+};
+
+const clean = (s, n) => String(s == null ? "" : s).replace(/\s+/g, " ").trim().slice(0, n);
+const todoKey = (t) => t.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+const newTodoId = () => "t" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+
+export function validateTodos(obj) {
+  const items = obj && !Array.isArray(obj) ? (obj.tasks || obj.todos || obj.items) : obj;
+  if (!Array.isArray(items)) throw new Error("expected a list of tasks");
+  const out = [], seen = new Set();
+  for (const it of items) {
+    const text = clean(typeof it === "string" ? it : it && (it.task || it.text || it.name), 240);
+    if (text.length < 3 || seen.has(todoKey(text))) continue;
+    seen.add(todoKey(text));
+    const tool = it && typeof it === "object" ? clean(it.tool, 40) : "";
+    out.push({text, criterion: it && typeof it === "object" ? clean(it.criterion || it.source, 120) : "",
+      tool: /^(none|n\/a|-)$/i.test(tool) ? "" : tool});
+  }
+  if (!out.length) throw new Error("need at least one task");
+  return out.slice(0, 25);
+}
+
+// Makes sure every app the brief names has a task of its own.
+export function addToolTasks(tasks, tools) {
+  const out = tasks.map((t) => (t.tool ? t : Object.assign({}, t, {tool: detectTools(t.text)[0] || ""})));
+  for (const name of tools) {
+    const re = KNOWN_TOOLS.find((t) => t.name === name).re;
+    const hit = out.find((t) => re.test(t.text) || (t.tool && re.test(t.tool)));
+    if (hit) { if (!hit.tool) hit.tool = name; continue; }
+    const at = out.length && /\b(hand|submit|check)/i.test(out[out.length - 1].text) ? out.length - 1 : out.length;
+    out.splice(at, 0, {text: "Use " + name + " as the brief asks (check exactly what to post or make there)", criterion: "Required app", tool: name});
+  }
+  return out;
+}
+
+// A basic list without the AI: the brief's own bullet and numbered points, plus its apps.
+export function todosFromBriefText(a) {
+  const text = [a.brief_text, a.rubric_text].filter(Boolean).join("\n");
+  const tasks = [];
+  for (const raw of text.split("\n")) {
+    const m = raw.match(/^\s*(?:[-*•▪◦]|\d+[.)]|[a-z][.)]|\(\w+\))\s+(.{6,})$/i);
+    if (m) tasks.push({text: clean(m[1], 240), criterion: "", tool: ""});
+  }
+  if (!tasks.length) {
+    for (const s of text.split(/(?<=[.!?])\s+/)) {
+      if (/\b(must|should|need to|required?|you will|include|submit|create|compose|write|record|post|upload)\b/i.test(s) && s.trim().length > 12)
+        tasks.push({text: clean(s, 240), criterion: "", tool: ""});
+    }
+  }
+  const seen = new Set();
+  const out = tasks.filter((t) => !seen.has(todoKey(t.text)) && seen.add(todoKey(t.text))).slice(0, 25);
+  out.push({text: "Check your work against every point in the brief, then hand it in", criterion: "", tool: ""});
+  return addToolTasks(out, detectTools(text));
+}
+
+// Puts freshly made tasks into the assignment's list. Ticked tasks, and tasks you
+// added or edited, are kept; untouched AI tasks from last time are replaced.
+export function mergeTodos(a, tasks) {
+  const old = a.todos || [];
+  const kept = old.filter((t) => t.done || !t.ai);
+  const byKey = new Map(old.map((t) => [todoKey(t.text), t]));
+  const have = new Set(kept.map((t) => todoKey(t.text)));
+  const fresh = [];
+  for (const t of tasks) {
+    const k = todoKey(t.text);
+    if (have.has(k)) continue;
+    have.add(k);
+    const prev = byKey.get(k);
+    fresh.push({id: prev ? prev.id : newTodoId(), text: t.text, criterion: t.criterion || "", tool: t.tool || "", done: false, ai: true});
+  }
+  a.todos = kept.concat(fresh);
+  a.todos_made_at = nowIso();
+  return {added: fresh.length, kept: kept.length};
+}
+
+export async function makeTodos(llm, assignments, a) {
+  const tools = detectTools([a.brief_text, a.rubric_text].join("\n"));
+  const tasks = await llm.chatJson(prompts.todos(a, tools), TODO_SCHEMA, validateTodos, {temperature: 0.2, maxTokens: 1200});
+  const res = mergeTodos(a, addToolTasks(tasks, tools));
+  assignments.save(a);
+  return res;
+}
+
+// Editing the list by hand.
+export const todoOps = {
+  add(a, text) {
+    text = clean(text, 240);
+    if (!text) throw new Error("Type the task first.");
+    const t = {id: newTodoId(), text, criterion: "", tool: (detectTools(text)[0] || ""), done: false, ai: false};
+    (a.todos = a.todos || []).push(t);
+    return t;
+  },
+  find(a, id) { const t = (a.todos || []).find((x) => x.id === id); if (!t) throw new Error("That task no longer exists."); return t; },
+  toggle(a, id, done) { const t = todoOps.find(a, id); t.done = done == null ? !t.done : !!done; t.done_at = t.done ? nowIso() : undefined; return t; },
+  edit(a, id, text) {
+    text = clean(text, 240);
+    if (!text) throw new Error("A task can't be empty. Use ✕ to delete it.");
+    const t = todoOps.find(a, id);
+    if (t.text !== text) { t.text = text; t.ai = false; }
+    return t;
+  },
+  remove(a, id) { a.todos = (a.todos || []).filter((t) => t.id !== id); },
+  move(a, id, by) {
+    const list = a.todos || [], i = list.findIndex((t) => t.id === id), j = i + by;
+    if (i < 0 || j < 0 || j >= list.length) return false;
+    [list[i], list[j]] = [list[j], list[i]];
+    return true;
+  },
+  clearDone(a) { const n = (a.todos || []).filter((t) => t.done).length; a.todos = (a.todos || []).filter((t) => !t.done); return n; },
+};
+export function todoCounts(a) {
+  const list = a.todos || [];
+  return {done: list.filter((t) => t.done).length, total: list.length};
+}
+export function todoMarkdown(a) {
+  return (a.todos || []).map((t) => "- [" + (t.done ? "x" : " ") + "] " + t.text + (t.tool ? " (" + t.tool + ")" : "")).join("\n");
 }
 
 const LESSON_SCHEMA = {type: "object", properties: {
@@ -1224,6 +1396,7 @@ export function assignmentMarkdown(a) {
   if (meta) out.push("_" + meta + "_", "");
   out.push("## Brief", "", a.brief_text, "");
   if (a.rubric_text) out.push("## Rubric", "", a.rubric_text, "");
+  if ((a.todos || []).length) out.push("## To-do list", "", todoMarkdown(a), "");
   if (a.notes) out.push("## My notes", "", a.notes, "");
   if (a.working_draft) out.push("## My current draft", "", a.working_draft, "");
   if (a.outline) out.push("## Plan (from the writing coach)", "", a.outline, "");

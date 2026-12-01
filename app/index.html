@@ -187,6 +187,7 @@
         <p class="muted" id="ad-meta"></p>
         <nav id="ad-nav" style="margin:8px 0 0">
           <button data-sub="learn" class="active">Learn</button>
+          <button data-sub="todo" id="ad-todo-tab">To-do list</button>
           <button data-sub="notes">My notes</button>
           <button data-sub="write">Writing coach</button>
           <button data-sub="aquiz">Quiz</button>
@@ -197,6 +198,19 @@
         <h3 style="margin-top:0">Key concepts for this assignment</h3>
         <p class="muted">Open as many lessons as you like: each one stays under its concept. Click <b>Save to my notes</b> to keep a lesson in this assignment's notes.</p>
         <div id="ad-concepts"></div>
+      </div>
+      <div class="card hidden" id="ad-todo">
+        <h3 style="margin-top:0">To-do list <span class="saved-at" id="td-count"></span></h3>
+        <p class="muted">Made from the brief: one task for each thing it asks for. Apps the brief says to use, like Padlet or Chrome Music Lab, get their own task. Tick tasks off as you go, and add, edit, delete or reorder them. It saves automatically.</p>
+        <div class="btns" style="margin-top:0"><button class="btn" id="td-make">Make my to-do list from the brief</button>
+          <button class="btn secondary hidden" id="td-basic">Make a basic list without the AI</button></div>
+        <div id="td-msg"></div>
+        <p class="muted hidden" id="td-tools"></p>
+        <ul id="td-list" class="todos"></ul>
+        <div class="row" style="margin-top:8px"><div><input id="td-new" placeholder="Add your own task, e.g. Ask my teacher about the Padlet link"></div>
+          <div style="flex:0 0 auto"><button class="btn secondary" id="td-add">Add task</button></div></div>
+        <div class="btns"><button class="btn secondary listen" id="td-listen">▶ Listen to my to-do list</button>
+          <button class="btn secondary" id="td-clear">Remove ticked tasks</button></div>
       </div>
       <div class="card hidden" id="ad-notes">
         <h3 style="margin-top:0">My notes <span class="saved-at" id="aw-notes-saved"></span></h3>

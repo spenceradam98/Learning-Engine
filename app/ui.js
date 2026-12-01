@@ -528,6 +528,8 @@ function openAssignment(id) {
   $("aw-draft-saved").textContent = ASSIGN.working_draft ? "saved" : "";
   $("aw-notes-saved").textContent = ASSIGN.notes ? "saved" : "";
   renderSaved();
+  $("td-msg").innerHTML = ""; $("td-new").value = ""; $("td-basic").classList.add("hidden");
+  renderTodos();
   showSub("learn");
   loadConcepts(false);
 }
@@ -771,9 +773,114 @@ $("ad-delete").onclick = () => {
   ASSIGN = null;
   openModule(k);
 };
+// ------------------------------------------------------------ to-do list ---
+// A checklist made from the brief. Every change saves straight away.
+function changeTodos(change) {
+  let out;
+  saveAssign((a) => { out = change(a); });
+  renderTodos();
+  return out;
+}
+function renderTodos() {
+  if (!ASSIGN) return;
+  const list = ASSIGN.todos || [], c = E.todoCounts(ASSIGN);
+  $("td-count").textContent = c.total ? c.done + " of " + c.total + " done" : "";
+  $("ad-todo-tab").textContent = c.total ? "To-do list (" + c.done + "/" + c.total + ")" : "To-do list";
+  $("td-make").textContent = c.total ? "Update from the brief" : "Make my to-do list from the brief";
+  $("td-clear").classList.toggle("hidden", !c.done);
+  $("td-listen").classList.toggle("hidden", !c.total);
+  const tools = E.detectTools([ASSIGN.brief_text, ASSIGN.rubric_text].join("\n"));
+  $("td-tools").classList.toggle("hidden", !tools.length);
+  $("td-tools").innerHTML = tools.length ? "This brief asks you to use: " + tools.map((t) => '<span class="pill">' + esc(t) + "</span>").join(" ") : "";
+  $("td-list").innerHTML = list.length ? list.map((t, i) =>
+    '<li class="todo' + (t.done ? " done" : "") + '" data-id="' + esc(t.id) + '">' +
+    '<input type="checkbox" data-act="tick" aria-label="Done"' + (t.done ? " checked" : "") + ">" +
+    '<div class="todo-body"><div class="todo-text" data-act="edit" title="Click to edit">' + esc(t.text) + "</div>" +
+    ((t.tool || t.criterion) ? '<div class="todo-meta">' + (t.tool ? '<span class="tool">' + esc(t.tool) + "</span>" : "") +
+      (t.criterion ? "<span>From the brief: " + esc(t.criterion) + "</span>" : "") + "</div>" : "") + "</div>" +
+    '<div class="todo-ctl"><button data-act="up" title="Move up" aria-label="Move up"' + (i ? "" : " disabled") + ">↑</button>" +
+    '<button data-act="down" title="Move down" aria-label="Move down"' + (i < list.length - 1 ? "" : " disabled") + ">↓</button>" +
+    '<button data-act="del" title="Delete" aria-label="Delete">✕</button></div></li>').join("")
+    : '<li class="muted">No tasks yet. Click the button above to make them from the brief, or add your own below.</li>';
+}
+function editTodo(li) {
+  const id = li.dataset.id, t = (ASSIGN.todos || []).find((x) => x.id === id), box = li.querySelector(".todo-text");
+  if (!t || !box) return;
+  box.outerHTML = '<input class="todo-edit" value="' + esc(t.text) + '">';
+  const input = li.querySelector(".todo-edit");
+  input.focus();
+  input.select();
+  let finished = false;
+  const finish = (keep) => {
+    if (finished) return;
+    finished = true;
+    try { if (keep) changeTodos((a) => E.todoOps.edit(a, id, input.value)); else renderTodos(); }
+    catch (e) { note($("td-msg"), "warn", e.message); renderTodos(); }
+  };
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") finish(true); else if (e.key === "Escape") finish(false); });
+  input.addEventListener("blur", () => finish(true));
+}
+$("td-list").addEventListener("click", (e) => {
+  const el = e.target.closest("[data-act]"), li = e.target.closest(".todo");
+  if (!el || !li || !ASSIGN) return;
+  const id = li.dataset.id, act = el.dataset.act;
+  try {
+    if (act === "tick") changeTodos((a) => E.todoOps.toggle(a, id, el.checked));
+    else if (act === "edit") editTodo(li);
+    else if (act === "up" || act === "down") {
+      changeTodos((a) => E.todoOps.move(a, id, act === "up" ? -1 : 1));
+      const b = $("td-list").querySelector('.todo[data-id="' + CSS.escape(id) + '"] [data-act="' + act + '"]');
+      if (b && !b.disabled) b.focus();
+    } else if (act === "del") changeTodos((a) => E.todoOps.remove(a, id));
+  } catch (err) { note($("td-msg"), "bad", err.message); renderTodos(); }
+});
+function addTodo() {
+  const v = $("td-new").value;
+  try { changeTodos((a) => E.todoOps.add(a, v)); $("td-new").value = ""; $("td-msg").innerHTML = ""; }
+  catch (e) { note($("td-msg"), "warn", e.message); }
+  $("td-new").focus();
+}
+$("td-add").onclick = addTodo;
+$("td-new").addEventListener("keydown", (e) => { if (e.key === "Enter") addTodo(); });
+function todoResultNote(res) {
+  note($("td-msg"), "good", res.added ? "Added " + res.added + " task" + (res.added === 1 ? "" : "s") + " from the brief." +
+    (res.kept ? " Kept " + res.kept + " you'd ticked, added or edited." : "") : "Your list already covers everything in the brief.");
+}
+$("td-make").onclick = async () => {
+  if (needAI()) return;
+  const btn = $("td-make");
+  busy(btn, true);
+  $("td-basic").classList.add("hidden");
+  $("td-msg").innerHTML = '<p class="thinking"></p>';
+  try {
+    const res = await E.makeTodos(llm(), assignments, reloadAssign());
+    renderTodos();
+    todoResultNote(res);
+  } catch (e) {
+    note($("td-msg"), "bad", e.message + " You can try again, or make a basic list from the brief's own bullet points.");
+    $("td-basic").classList.remove("hidden");
+  }
+  onRetry(0);
+  busy(btn, false);
+};
+$("td-basic").onclick = () => {
+  let res;
+  changeTodos((a) => { res = E.mergeTodos(a, E.todosFromBriefText(a)); });
+  $("td-basic").classList.add("hidden");
+  todoResultNote(res);
+};
+$("td-clear").onclick = () => {
+  const n = changeTodos((a) => E.todoOps.clearDone(a));
+  note($("td-msg"), "good", "Removed " + n + " ticked task" + (n === 1 ? "" : "s") + ".");
+};
+$("td-listen").onclick = () => {
+  const list = (reloadAssign().todos || []).filter((t) => !t.done);
+  Speech.play("To-do: " + ASSIGN.title, list.length ? "# Still to do\n\n" + list.map((t) => "- " + t.text + (t.tool ? ", using " + t.tool : "") + ".").join("\n") : "Everything on your to-do list is done.");
+};
+
 function showSub(name) {
   document.querySelectorAll("#ad-nav button").forEach((b) => b.classList.toggle("active", b.dataset.sub === name));
-  ["learn", "notes", "write", "aquiz", "brief"].forEach((s) => $("ad-" + s).classList.toggle("hidden", s !== name));
+  ["learn", "todo", "notes", "write", "aquiz", "brief"].forEach((s) => $("ad-" + s).classList.toggle("hidden", s !== name));
 }
 $("ad-nav").addEventListener("click", (e) => { if (e.target.dataset.sub) showSub(e.target.dataset.sub); });
 
