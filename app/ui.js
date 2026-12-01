@@ -533,6 +533,8 @@ function openAssignment(id) {
   renderTodos();
   asgRes.render();
   showSub("learn");
+  $("ta-msg").innerHTML = "";
+  $("ta-bar").classList.add("hidden");
   loadConcepts(false);
 }
 function renderSaved() {
@@ -579,12 +581,17 @@ async function loadConcepts(refresh) {
   try {
     const cs = await E.concepts(llm(), assignments, reloadAssign(), refresh);
     const lessons = ASSIGN.lessons || {};
-    el.innerHTML = cs.map((c, i) => '<div class="concept" data-i="' + i + '"><div class="list-item"><div><b>' + esc(c.name) + '</b><div class="muted">' + esc(c.why) +
+    el.innerHTML = cs.map((c, i) => '<div class="concept" data-i="' + i + '"><div class="list-item"><div><b>' + esc(c.name) + '</b><span class="pill ta-state hidden"></span><div class="muted">' + esc(c.why) +
       '</div></div><div class="btns" style="margin-top:0;flex:0 0 auto">' + ext(E.youtubeSearchUrl(c.name + " explained"), "▶ Videos", "btn secondary") +
       '<button class="btn secondary" data-act="toggle">' + ((lessons[c.name] || []).length ? "Show my lesson" : "Teach me") + "</button></div></div>" +
       '<div class="lesson hidden"></div></div>').join("") +
       '<div class="btns"><button class="btn secondary" id="ad-reconcepts">Re-analyse the brief</button></div>';
-    $("ad-reconcepts").onclick = () => { if (!needAI()) loadConcepts(true); };
+    $("ad-reconcepts").onclick = () => {
+      if (TA && TA.id === ASSIGN.id) { note($("ta-msg"), "warn", "Wait for Teach all to finish (or stop it) before re-analysing the brief."); return; }
+      if (!needAI()) loadConcepts(true);
+    };
+    renderTeachAll();
+    if (TA && TA.id === ASSIGN.id) Object.entries(TA.states).forEach(([name, st]) => showConceptState(name, st));
   } catch (e) { note(el, "bad", e.message); }
 }
 function conceptBox(i) { return $("ad-concepts").querySelector('.concept[data-i="' + i + '"]'); }
@@ -632,6 +639,7 @@ function renderLesson(i) {
     '<button class="btn secondary" data-act="listen">▶ Listen</button>' +
     '<button class="btn secondary" data-act="again">Teach me again</button></div><div class="lesson-msg"></div>';
   box.querySelector('[data-act="toggle"]').textContent = "Hide lesson";
+  renderTeachAll();
 }
 $("ad-concepts").addEventListener("click", async (e) => {
   const btn = e.target.closest("[data-act]"), box = e.target.closest(".concept");
@@ -645,7 +653,11 @@ $("ad-concepts").addEventListener("click", async (e) => {
       return;
     }
     lesson.classList.remove("hidden");
-    if (has) renderLesson(i); else teach(i);
+    if (has) renderLesson(i);
+    else if (TA && TA.id === ASSIGN.id && TA.current === c.name) {
+      btn.textContent = "Hide lesson";
+      lesson.innerHTML = '<p class="thinking">Teach all is teaching this one now. It will appear here when it\'s ready</p>';
+    } else teach(i);
   } else if (act === "again") {
     if (!E.lessonSaved(ASSIGN, c.name) && !confirm("Teach this again from scratch? The current lesson isn't in your notes yet, so it will be replaced. (Click Cancel, then Save to my notes, to keep it.)")) return;
     teach(i);
@@ -686,6 +698,123 @@ function saveLessonToNotes(i) {
     '<button class="btn secondary" data-go-notes="1">Open my notes</button></div>';
   msg.querySelector("[data-go-notes]").onclick = () => showSub("notes");
 }
+// ------------------------------------------------------------ teach all ---
+// Teaches every key concept that has no lesson yet, one after another, saving
+// each lesson as it's made. It keeps going if you open another tab or
+// assignment, and pressing it again after a stop carries on where it left off.
+let TA = null;  // the run in progress: {id, title, cancel, current, states, done, total}
+function conceptBoxByName(name) {
+  const i = (ASSIGN.concepts || []).findIndex((c) => c.name === name);
+  return i < 0 ? null : conceptBox(i);
+}
+const TA_LABELS = {teaching: "Teaching...", retrying: "Trying again...", done: "✓ Taught", failed: "Couldn't teach", skipped: ""};
+function showConceptState(name, st) {
+  const box = conceptBoxByName(name);
+  if (!box) return;
+  const pill = box.querySelector(".ta-state");
+  pill.className = "pill ta-state " + st + (TA_LABELS[st] ? "" : " hidden");
+  pill.textContent = TA_LABELS[st] || "";
+}
+function renderTeachAll() {
+  const bar = $("ta-bar");
+  if (!ASSIGN || !(ASSIGN.concepts || []).length) { bar.classList.add("hidden"); return; }
+  bar.classList.remove("hidden");
+  const st = E.teachAllStatus(ASSIGN), mine = TA && TA.id === ASSIGN.id, other = TA && !mine;
+  const go = $("ta-go"), anyLesson = Object.values(ASSIGN.lessons || {}).some((m) => (m || []).length);
+  go.classList.toggle("hidden", !!mine);
+  go.disabled = !!other || !st.left.length;
+  go.textContent = !st.left.length ? "✓ Every concept has a lesson" : st.taught ? "Teach the other " + st.left.length + " concept" + (st.left.length === 1 ? "" : "s")
+    : "Teach all " + st.total + " concepts";
+  go.title = other ? "Teach all is still running on " + TA.title : "";
+  $("ta-cancel").classList.toggle("hidden", !mine);
+  $("ta-progress").classList.toggle("hidden", !mine);
+  const saved = E.allLessonsSaved(ASSIGN);
+  $("ta-save").classList.toggle("hidden", !anyLesson);
+  $("ta-save").disabled = saved;
+  $("ta-save").textContent = saved ? "✓ All lessons are in my notes" : "Save all lessons to my notes";
+  $("ta-listen").classList.toggle("hidden", !anyLesson || !Speech.supported);
+  if (other && !$("ta-msg").innerHTML) note($("ta-msg"), "warn", "Teach all is still running on \"" + TA.title + "\". You can start it here when that finishes.");
+  if (mine) showTeachAllProgress();
+}
+function showTeachAllProgress() {
+  $("ta-bar-fill").max = TA.total; $("ta-bar-fill").value = TA.done;
+  $("ta-text").textContent = TA.current ? "Teaching " + (TA.done + 1) + " of " + TA.total + ": " + TA.current + (TA.retry ? " (" + TA.retry + ")" : "") + "..." : TA.done ? TA.done + " of " + TA.total + " done. Starting the next one..." : "Getting ready...";
+  $("ta-cancel").disabled = TA.cancel;
+  $("ta-cancel").textContent = TA.cancel ? "Stopping after this concept..." : "Stop after this concept";
+}
+async function runTeachAll() {
+  if (needAI() || TA) return;
+  const id = ASSIGN.id, concepts = (ASSIGN.concepts || []).slice();
+  const here = () => ASSIGN && ASSIGN.id === id;
+  const left = E.teachAllStatus(ASSIGN).left.length;
+  const slow = !!(E.PROVIDERS[SETTINGS.provider] || {}).slow;
+  TA = {id, title: ASSIGN.title, cancel: false, current: "", retry: "", states: {}, done: 0, total: left};
+  $("ta-msg").innerHTML = "";
+  renderTeachAll();
+  const res = await E.teachAll(concepts, {
+    gap: slow ? 30 : 1,  // the free shared AI allows about one request every 45 seconds
+    isTaught: (c) => ((assignments.get(id).lessons || {})[c.name] || []).length > 0,
+    cancelled: () => TA.cancel,
+    teach: async (c) => {
+      const msg = await E.teachOne(llm(), assignments.get(id), c);
+      const a = assignments.get(id);
+      a.lessons = a.lessons || {}; a.lessons[c.name] = [msg];
+      a.saved_lessons = a.saved_lessons || {}; a.saved_lessons[c.name] = 0;
+      assignments.save(a);
+      if (here()) ASSIGN = a;
+    },
+    onStatus: (i, state, info) => {
+      const name = concepts[i].name;
+      if (state === "skipped") return;
+      TA.states[name] = state;
+      if (state === "teaching") { TA.current = name; if (info.attempt === 1) TA.retry = ""; }
+      if (state === "retrying") TA.retry = "that didn't work, trying again in " + info.wait + " seconds";
+      if (state === "done" || state === "failed") { TA.done++; TA.current = ""; TA.retry = ""; }
+      if (!here()) return;
+      showConceptState(name, state);
+      if (state === "done") {
+        const box = conceptBoxByName(name);
+        if (box) {
+          const lesson = box.querySelector(".lesson");
+          if (lesson.classList.contains("hidden")) box.querySelector('[data-act="toggle"]').textContent = "Show my lesson";
+          else renderLesson(+box.dataset.i);
+        }
+      }
+      showTeachAllProgress();
+    }});
+  onRetry(0);
+  TA = null;
+  if (!here()) { if (ASSIGN) { $("ta-msg").innerHTML = ""; renderTeachAll(); } return; }
+  reloadAssign();
+  renderTeachAll();
+  const bits = [];
+  if (res.taught.length) bits.push("Taught " + res.taught.length + " concept" + (res.taught.length === 1 ? "" : "s") + ". Open each one to work through its steps.");
+  if (res.failed.length) bits.push("Couldn't teach " + res.failed.map((f) => f.name).join(", ") + (res.stopped ? ": " + res.stopped : ". Press the button again to try " + (res.failed.length === 1 ? "it" : "them") + " again."));
+  if (res.cancelled) bits.push("Stopped. Press the button again to carry on with the rest.");
+  if (!bits.length) bits.push("Every concept already had a lesson.");
+  const kind = res.failed.length ? (res.taught.length ? "warn" : "bad") : "good";
+  $("ta-msg").innerHTML = '<div class="note ' + kind + '">' + esc(bits.join(" ")) +
+    (!E.allLessonsSaved(ASSIGN) && Object.keys(ASSIGN.lessons || {}).length ? ' <button class="btn secondary" data-ta-save="1">Save all lessons to my notes</button>' : "") + "</div>";
+  const sb = $("ta-msg").querySelector("[data-ta-save]");
+  if (sb) sb.onclick = saveAllToNotes;
+}
+function saveAllToNotes() {
+  flushNotes();  // keep anything typed in the notes box a moment ago
+  let added = [];
+  saveAssign((a) => { added = E.allLessonsToNotes(a); });
+  $("aw-notes").value = ASSIGN.notes || "";
+  $("aw-notes-saved").textContent = "saved";
+  renderTeachAll();
+  document.querySelectorAll("#ad-concepts .concept").forEach((box) => { if (!box.querySelector(".lesson").classList.contains("hidden") && box.querySelector(".lesson-body")) renderLesson(+box.dataset.i); });
+  $("ta-msg").innerHTML = '<div class="note good">' + (added.length ? "Added " + added.length + " lesson" + (added.length === 1 ? "" : "s") + " to this assignment's notes. " : "All your lessons were already in your notes. ") +
+    '<button class="btn secondary" data-go-notes="1">Open my notes</button></div>';
+  $("ta-msg").querySelector("[data-go-notes]").onclick = () => showSub("notes");
+}
+$("ta-go").onclick = () => runTeachAll();
+$("ta-cancel").onclick = () => { if (TA) { TA.cancel = true; showTeachAllProgress(); } };
+$("ta-save").onclick = saveAllToNotes;
+$("ta-listen").onclick = () => Speech.play(ASSIGN.title + ": all lessons", E.allLessonsListenText(reloadAssign()));
+
 async function teach(i) {
   if (needAI()) return;
   const c = ASSIGN.concepts[i], box = conceptBox(i), lesson = box.querySelector(".lesson");

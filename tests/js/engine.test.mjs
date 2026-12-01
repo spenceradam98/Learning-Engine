@@ -902,3 +902,79 @@ test("a saved model that's no longer offered is swapped for the nearest one", ()
   assert.equal(E.nearestModel("gemini-2.5-flash", ["gemini-2.0-flash", "gemini-3-flash", "gemini-3-flash-preview"], "gemini"), "gemini-3-flash");
   assert.equal(E.nearestModel("mystery", ["b", "gemini-flash-latest"], "gemini"), "gemini-flash-latest");
 });
+
+// ------------------------------------------------------------ teach all ---
+const taAssign = () => ({id: "a", title: "A", brief_text: "b", notes: "", concepts: [{name: "One", why: "w"}, {name: "Two", why: "w"}, {name: "Three", why: "w"}],
+  lessons: {Two: [{role: "assistant", content: "Lesson two"}]}});
+
+test("teachAllStatus counts concepts that still need a lesson", () => {
+  const st = E.teachAllStatus(taAssign());
+  assert.equal(st.total, 3); assert.equal(st.taught, 1);
+  assert.deepEqual(st.left.map((c) => c.name), ["One", "Three"]);
+});
+
+test("teachAll teaches in order, skips taught concepts and retries failures", async () => {
+  const a = taAssign(), order = [], states = [], waits = [];
+  let fails = 1;
+  const res = await E.teachAll(a.concepts, {
+    isTaught: (c) => !!(a.lessons[c.name] || []).length,
+    teach: async (c) => { order.push(c.name); if (c.name === "Three" && fails-- > 0) throw new Error("bad JSON"); a.lessons[c.name] = [{role: "assistant", content: c.name}]; },
+    onStatus: (i, s) => states.push(a.concepts[i].name + ":" + s), sleep: async (s) => waits.push(s), gap: 3});
+  assert.deepEqual(order, ["One", "Three", "Three"]);
+  assert.deepEqual(res.taught, ["One", "Three"]);
+  assert.deepEqual(res.skipped, ["Two"]);
+  assert.deepEqual(res.failed, []);
+  assert.deepEqual(waits, [3, 5]);  // gap before the 2nd concept, then one retry
+  assert.ok(states.includes("Three:retrying") && states.at(-1) === "Three:done");
+});
+
+test("teachAll gives up on a concept after its retries and moves on", async () => {
+  const a = taAssign();
+  const res = await E.teachAll(a.concepts, {isTaught: () => false, sleep: async () => {},
+    teach: async (c) => { if (c.name === "One") throw new Error("broken reply"); }});
+  assert.deepEqual(res.failed.map((f) => f.name), ["One"]);
+  assert.deepEqual(res.taught, ["Two", "Three"]);
+});
+
+test("teachAll stops at once on errors that would fail every concept", async () => {
+  let calls = 0;
+  const res = await E.teachAll(taAssign().concepts, {isTaught: () => false, sleep: async () => {},
+    teach: async () => { calls++; throw new E.LLMError("The AI service rejected your key. Copy it again."); }});
+  assert.equal(calls, 1);
+  assert.match(res.stopped, /rejected your key/);
+});
+
+test("teachAll can be cancelled between concepts and resumed", async () => {
+  const a = taAssign();
+  let stop = false;
+  const teach = async (c) => { a.lessons[c.name] = [{role: "assistant", content: c.name}]; stop = true; };
+  const isTaught = (c) => !!(a.lessons[c.name] || []).length;
+  const r1 = await E.teachAll(a.concepts, {isTaught, teach, cancelled: () => stop, sleep: async () => {}});
+  assert.ok(r1.cancelled); assert.deepEqual(r1.taught, ["One"]);
+  const r2 = await E.teachAll(a.concepts, {isTaught, teach, sleep: async () => {}});
+  assert.deepEqual(r2.taught, ["Three"]); assert.deepEqual(r2.skipped, ["One", "Two"]);
+});
+
+test("teachOne falls back to a plain lesson when the step format fails", async () => {
+  const replies = [fakeResponse(200, {choices: [{message: {content: "not json"}}]}), fakeResponse(200, {choices: [{message: {content: "not json either"}}]}),
+    fakeResponse(200, {choices: [{message: {content: "not json at all"}}]}), fakeResponse(200, {choices: [{message: {content: "A plain lesson."}}]})];
+  const llm = new E.LLM(settings(), {fetch: async () => replies.length > 1 ? replies.shift() : replies[0], sleep: async () => {}});
+  const msg = await E.teachOne(llm, taAssign(), {name: "One", why: "w"});
+  assert.equal(msg.role, "assistant");
+  assert.ok(!msg.steps);
+  assert.equal(msg.content, "A plain lesson.");
+});
+
+test("allLessonsToNotes saves every lesson in concept order, once", () => {
+  const a = taAssign();
+  a.lessons.Three = [{role: "assistant", content: "Lesson three"}];
+  a.lessons.One = [{role: "assistant", content: "Lesson one"}];
+  a.notes = "My own note\n";
+  assert.ok(!E.allLessonsSaved(a));
+  assert.deepEqual(E.allLessonsToNotes(a), ["One", "Two", "Three"]);
+  assert.ok(a.notes.startsWith("My own note"));
+  assert.ok(a.notes.indexOf("## Lesson: One") < a.notes.indexOf("## Lesson: Two") && a.notes.indexOf("## Lesson: Two") < a.notes.indexOf("## Lesson: Three"));
+  assert.ok(E.allLessonsSaved(a));
+  assert.deepEqual(E.allLessonsToNotes(a), []);  // pressing again adds nothing
+  assert.match(E.allLessonsListenText(a), /# One[\s\S]*# Two[\s\S]*# Three/);
+});
