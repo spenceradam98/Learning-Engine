@@ -4,7 +4,7 @@
 // This mirrors the Python engine in ../engine (same data format), so backups
 // move between the two.
 
-export const APP_VERSION = "2.6.0";
+export const APP_VERSION = "2.8.0";
 
 // ---------------------------------------------------------------- settings ---
 
@@ -2565,14 +2565,14 @@ function crc32(bytes) {
   for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8);
   return (c ^ 0xFFFFFFFF) >>> 0;
 }
-// Minimal "stored" (uncompressed) zip writer: [{path, text}] -> Uint8Array.
+// Minimal "stored" (uncompressed) zip writer: [{path, text} or {path, data: Uint8Array}] -> Uint8Array.
 export function makeZip(files) {
   const enc = new TextEncoder(), parts = [], central = [];
   let offset = 0;
   const u16 = (v) => [v & 0xFF, (v >>> 8) & 0xFF];
   const u32 = (v) => [v & 0xFF, (v >>> 8) & 0xFF, (v >>> 16) & 0xFF, (v >>> 24) & 0xFF];
   for (const f of files) {
-    const name = enc.encode(f.path), data = enc.encode(f.text), crc = crc32(data);
+    const name = enc.encode(f.path), data = f.data instanceof Uint8Array ? f.data : enc.encode(f.text), crc = crc32(data);
     const common = [...u16(20), ...u16(0x0800), ...u16(0), ...u16(0), ...u16(0x21), ...u32(crc), ...u32(data.length), ...u32(data.length), ...u16(name.length), ...u16(0)];
     const local = new Uint8Array([...u32(0x04034b50), ...common]);
     parts.push(local, name, data);

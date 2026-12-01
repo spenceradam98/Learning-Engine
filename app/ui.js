@@ -1,5 +1,8 @@
 // Draws the page and wires up the buttons. All the logic lives in engine.js.
 import * as E from "./engine.js";
+import * as M from "./media.js";
+import * as O from "./office.js";
+import * as DE from "./deck-editor.js";
 
 const $ = (id) => document.getElementById(id);
 const LETTERS = "ABCD";
@@ -120,7 +123,8 @@ function showTab(name) {
   if (name === "review") loadReview();
   if (name === "generate") loadTopics();
   if (name === "assign") loadModules();
-  if (name === "settings") { fillSettings(); fillThemes(); fillSpeech(); }
+  if (name === "settings") { fillSettings(); fillThemes(); fillSpeech(); fillPixabay(); }
+  if (name === "slides") slidesHome();
 }
 $("nav").addEventListener("click", (e) => { if (e.target.dataset.tab) showTab(e.target.dataset.tab); });
 
@@ -529,6 +533,7 @@ function openAssignment(id) {
   $("aw-draft-saved").textContent = ASSIGN.working_draft ? "saved" : "";
   $("aw-notes-saved").textContent = ASSIGN.notes ? "saved" : "";
   renderSaved();
+  renderWriteExtras();
   $("td-msg").innerHTML = ""; $("td-new").value = ""; $("td-basic").classList.add("hidden");
   renderTodos();
   asgRes.render();
@@ -637,6 +642,7 @@ function renderLesson(i) {
     '<div class="btns"><button class="btn" data-act="save"' + (saved ? " disabled" : "") + ">" +
     (saved ? "✓ Saved in my notes" : partly ? "Add the new part to my notes" : "Save to my notes") + "</button>" +
     '<button class="btn secondary" data-act="listen">▶ Listen</button>' +
+    '<button class="btn secondary" data-act="slides">Make teaching slides</button>' +
     '<button class="btn secondary" data-act="again">Teach me again</button></div><div class="lesson-msg"></div>';
   box.querySelector('[data-act="toggle"]').textContent = "Hide lesson";
   renderTeachAll();
@@ -663,6 +669,8 @@ $("ad-concepts").addEventListener("click", async (e) => {
     teach(i);
   } else if (act === "save") {
     saveLessonToNotes(i);
+  } else if (act === "slides") {
+    slidesFromLessons(ASSIGN.id, [c.name]);
   } else if (act === "listen") {
     const msgs = (ASSIGN.lessons || {})[c.name] || [];
     Speech.play(c.name, ["# " + c.name].concat(msgs.map((m) => m.role === "user" ? "You asked: " + m.content : m.steps ? E.lessonListenText(m) : m.content)).join("\n\n"));
@@ -733,6 +741,7 @@ function renderTeachAll() {
   $("ta-save").disabled = saved;
   $("ta-save").textContent = saved ? "✓ All lessons are in my notes" : "Save all lessons to my notes";
   $("ta-listen").classList.toggle("hidden", !anyLesson || !Speech.supported);
+  $("ta-slides").classList.toggle("hidden", !anyLesson);
   if (other && !$("ta-msg").innerHTML) note($("ta-msg"), "warn", "Teach all is still running on \"" + TA.title + "\". You can start it here when that finishes.");
   if (mine) showTeachAllProgress();
 }
@@ -813,6 +822,7 @@ function saveAllToNotes() {
 $("ta-go").onclick = () => runTeachAll();
 $("ta-cancel").onclick = () => { if (TA) { TA.cancel = true; showTeachAllProgress(); } };
 $("ta-save").onclick = saveAllToNotes;
+$("ta-slides").onclick = () => slidesFromLessons(ASSIGN.id, M.lessonNames(reloadAssign()));
 $("ta-listen").onclick = () => Speech.play(ASSIGN.title + ": all lessons", E.allLessonsListenText(reloadAssign()));
 
 async function teach(i) {
@@ -869,11 +879,12 @@ $("aw-feedback").onclick = (e) => {
   flushDraft();
   const draft = $("aw-draft").value;
   if (!draft.trim()) { note($("aw-out"), "warn", "Write or paste your draft in the box first."); return; }
-  coach(e.target, E.prompts.feedback(ASSIGN, draft), 800, (t) => saveAssign((a) => { (a.drafts = a.drafts || []).push({text: draft, feedback: t, ts: E.nowIso()}); }));
+  coach(e.target, E.prompts.feedback(ASSIGN, draft + figureNote()), 800, (t) => saveAssign((a) => { (a.drafts = a.drafts || []).push({text: draft, feedback: t, ts: E.nowIso()}); }));
 };
 $("ad-export").onclick = () => {
-  flushDraft(); flushNotes();
-  download(E.safeName(reloadAssign().title) + ".txt", E.assignmentMarkdown(ASSIGN));
+  flushDraft(); flushNotes(); flushDeck();
+  const a = reloadAssign();
+  download(E.safeName(a.title) + ".txt", [E.assignmentMarkdown(a), M.imagesMarkdown(a), M.deckMarkdown(M.cleanDeck(a.deck))].filter(Boolean).join("\n"));
 };
 $("aq-go").onclick = () => startQuiz(E.ASSIGNMENT_PREFIX + ASSIGN.id);
 $("aq-gen").onclick = async () => {
@@ -888,10 +899,10 @@ $("aq-gen").onclick = async () => {
   } catch (e) { note($("aq-msg"), "bad", e.message); }
   busy(btn, false);
 };
-$("ad-back").onclick = () => { flushDraft(); flushNotes(); const k = reloadAssign().module; ASSIGN = null; openModule(k); };
+$("ad-back").onclick = () => { flushDraft(); flushNotes(); flushDeck(); const k = reloadAssign().module; ASSIGN = null; openModule(k); };
 $("ad-move-go").onclick = () => {
   try {
-    flushDraft(); flushNotes();
+    flushDraft(); flushNotes(); flushDeck();
     const a = assignments.move(ASSIGN.id, $("ad-move").value);
     ASSIGN = a; MOD = a.module;
     $("ad-back").textContent = "← Back to " + modules.get(MOD).name;
@@ -900,11 +911,318 @@ $("ad-move-go").onclick = () => {
 };
 $("ad-delete").onclick = () => {
   if (!confirm("Delete this assignment, its drafts, notes and quiz questions from this browser?")) return;
-  const k = ASSIGN.module;
+  const k = ASSIGN.module, pics = M.cleanImages(ASSIGN.images).map((x) => x.id);
   assignments.remove(ASSIGN.id);
+  if (pics.length) M.mediaStore.remove(pics).catch(() => {});
   ASSIGN = null;
   openModule(k);
 };
+// ------------------------------------------------ pictures and presentations ---
+// Pictures live in IndexedDB (media.js); the assignment keeps the list of them.
+// Slides are kept on the assignment as a.deck.
+const pics = () => M.cleanImages(ASSIGN && ASSIGN.images);
+function figureNote() {
+  const list = pics();
+  return list.length ? "\n\n[My pictures: " + list.map((x, i) => "Figure " + (i + 1) + (x.caption ? ": " + x.caption : " (no caption)")).join("; ") + "]" : "";
+}
+function renderWriteExtras() {
+  renderNeeds();
+  setMode(ASSIGN.coach_mode === "deck" ? "deck" : "text");
+  $("im-msg").innerHTML = "";
+  renderImages();
+  loadDeck();
+}
+function renderNeeds() {
+  const n = M.mediaNeeds(ASSIGN), bits = [];
+  if (n.images) bits.push('<div class="note warn need"><b>The brief asks for pictures or screenshots.</b> <span class="muted">“' + esc(n.images.quote) +
+    '”</span> <button class="linkish" data-go="images">Add them</button></div>');
+  if (n.presentation) bits.push('<div class="note ' + (n.presentation.kind === "required" ? "warn" : "good") + ' need"><b>' +
+    (n.presentation.kind === "required" ? "The brief asks for a presentation." : "The brief says a presentation is an option.") + '</b> <span class="muted">“' +
+    esc(n.presentation.quote) + '”</span> <button class="linkish" data-go="deck">Make slides</button></div>');
+  $("aw-needs").innerHTML = bits.join("");
+}
+$("aw-needs").addEventListener("click", (e) => {
+  const go = e.target.dataset.go;
+  if (go === "deck") setMode("deck", true);
+  if (go === "images") { setMode("text", true); $("im-drop").scrollIntoView({behavior: "smooth", block: "center"}); $("im-drop").focus({preventScroll: true}); }
+});
+function setMode(mode, save) {
+  document.querySelectorAll("#aw-mode button").forEach((b) => b.classList.toggle("active", b.dataset.mode === mode));
+  $("aw-text").classList.toggle("hidden", mode !== "text");
+  $("aw-deck").classList.toggle("hidden", mode !== "deck");
+  if (save && ASSIGN && ASSIGN.coach_mode !== mode) saveAssign((a) => { a.coach_mode = mode; });
+}
+$("aw-mode").addEventListener("click", (e) => { if (e.target.dataset.mode) setMode(e.target.dataset.mode, true); });
+
+// ---- pictures
+async function renderImages() {
+  const list = pics(), id = ASSIGN.id, refs = M.figureRefs($("aw-draft").value);
+  $("im-count").textContent = list.length ? list.length + (list.length === 1 ? " picture" : " pictures") : "";
+  const urls = await DE.pictureUrls(list.map((x) => x.id));
+  if (!ASSIGN || ASSIGN.id !== id) return;
+  $("im-list").innerHTML = list.map((x, i) => '<div class="fig" data-i="' + i + '">' +
+    (urls[x.id] ? '<img src="' + esc(urls[x.id]) + '" alt="' + esc(x.caption || "Figure " + (i + 1)) + '">' : '<div class="fig-missing">Picture not in this browser. Restore the backup it came from.</div>') +
+    '<div class="fig-body"><div><b>Figure ' + (i + 1) + "</b> " + (refs.has(i + 1) ? '<span class="pill">in my draft</span>' : '<span class="pill muted-pill">goes at the end</span>') +
+    ' <span class="muted">' + x.w + " × " + x.h + "</span></div>" +
+    '<input class="fig-cap" data-i="' + i + '" maxlength="300" placeholder="Caption, e.g. My EQ settings on the vocal bus" value="' + esc(x.caption) + '">' +
+    '<div class="fig-ctl"><button data-act="place" data-i="' + i + '">Put in my draft</button><button data-act="up" data-i="' + i + '"' + (i ? "" : " disabled") +
+    ' aria-label="Move up">↑</button><button data-act="down" data-i="' + i + '"' + (i < list.length - 1 ? "" : " disabled") + ' aria-label="Move down">↓</button>' +
+    '<button data-act="del" data-i="' + i + '">Delete</button></div></div></div>').join("");
+}
+async function addPictures(files, placeInDraft) {
+  files = Array.from(files || []).filter((f) => f && /^image\//.test(f.type));
+  if (!files.length) { note($("im-msg"), "warn", "No pictures found. Copy a screenshot, or choose PNG or JPEG files."); return; }
+  DE.askPersist();
+  const added = [], problems = [];
+  $("im-msg").innerHTML = '<p class="muted">Adding ' + files.length + (files.length === 1 ? " picture" : " pictures") + "...</p>";
+  for (const f of files) {
+    if (pics().length + added.length >= M.MAX_IMAGES) { problems.push("An assignment can hold " + M.MAX_IMAGES + " pictures."); break; }
+    try {
+      added.push(await DE.storePicture(f));
+    } catch (e) { problems.push(e.message); }
+  }
+  if (added.length) {
+    flushDraft();
+    const start = pics().length;
+    saveAssign((a) => { a.images = M.cleanImages(a.images).concat(added); });
+    if (placeInDraft) insertMarkers(added.map((x, i) => start + i + 1));
+  }
+  if (problems.length) note($("im-msg"), "bad", problems.join(" "));
+  else note($("im-msg"), "good", "Added " + (added.length === 1 ? "Figure " + pics().length : added.length + " pictures") +
+    (placeInDraft ? " where your cursor was in the draft." : ". Add a caption, then click Put in my draft to choose where it goes."));
+  renderImages(); renderDeck();
+}
+let lastCursor = null;
+$("aw-draft").addEventListener("blur", () => { lastCursor = [$("aw-draft").selectionStart, $("aw-draft").selectionEnd]; });
+function insertMarkers(nums) {
+  const ta = $("aw-draft"), v = ta.value;
+  const [s, e] = document.activeElement === ta ? [ta.selectionStart, ta.selectionEnd] : lastCursor || [v.length, v.length];
+  const before = v.slice(0, s), after = v.slice(e);
+  const text = (before && !before.endsWith("\n") ? "\n" : "") + nums.map(M.figureMarker).join("\n") + (after.startsWith("\n") ? "" : "\n");
+  ta.value = before + text + after;
+  const pos = (before + text).length;
+  ta.setSelectionRange(pos, pos);
+  lastCursor = [pos, pos];
+  ta.dispatchEvent(new Event("input"));
+  flushDraft();
+}
+function renumber(res) {
+  flushDraft();
+  saveAssign((a) => { a.images = res.images; a.working_draft = M.renumberFigures(a.working_draft, res.map); });
+  $("aw-draft").value = ASSIGN.working_draft || "";
+  renderImages(); renderDeck();
+}
+$("im-list").addEventListener("click", async (e) => {
+  const act = e.target.dataset.act, i = Number(e.target.dataset.i);
+  if (!act) return;
+  const list = pics();
+  if (act === "place") { insertMarkers([i + 1]); renderImages(); note($("im-msg"), "good", "Put [Figure " + (i + 1) + "] in your draft. Move that line to wherever the picture should go."); }
+  else if (act === "up" || act === "down") renumber(M.moveImage(list, i, act === "up" ? i - 1 : i + 1));
+  else if (act === "del") {
+    if (!confirm("Delete Figure " + (i + 1) + "? Its [Figure " + (i + 1) + "] marker comes out of your draft and the other figures are renumbered.")) return;
+    const gone = list[i].id;
+    renumber(M.removeImage(list, i));
+    asgDeck.dropPicture(gone);
+    M.mediaStore.remove([gone]).catch(() => {});
+    DE.forgetPicture(gone);
+  }
+});
+let capTimer = null;
+function saveCaption(input) {
+  const i = Number(input.dataset.i), v = input.value;
+  saveAssign((a) => { const l = M.cleanImages(a.images); if (l[i]) { l[i].caption = v; a.images = l; } });
+}
+$("im-list").addEventListener("input", (e) => {
+  if (!e.target.classList.contains("fig-cap")) return;
+  clearTimeout(capTimer);
+  const t = e.target;
+  capTimer = setTimeout(() => { saveCaption(t); renderDeck(); }, 500);
+});
+$("im-list").addEventListener("change", (e) => { if (e.target.classList.contains("fig-cap")) { clearTimeout(capTimer); saveCaption(e.target); renderDeck(); } });
+$("im-file").onchange = (e) => { const f = Array.from(e.target.files); e.target.value = ""; addPictures(f, false); };
+function clipboardImages(e) {
+  const items = Array.from((e.clipboardData && e.clipboardData.items) || []);
+  return items.filter((it) => it.kind === "file" && /^image\//.test(it.type)).map((it) => it.getAsFile()).filter(Boolean);
+}
+// Paste a screenshot into the draft: it becomes the next figure, placed at the cursor.
+// (Copying from Word gives text and a picture of it; then the text wins.)
+$("aw-draft").addEventListener("paste", (e) => {
+  const files = clipboardImages(e);
+  if (!files.length || (e.clipboardData.getData("text/plain") || "").trim()) return;
+  e.preventDefault();
+  const ta = $("aw-draft");
+  lastCursor = [ta.selectionStart, ta.selectionEnd];
+  addPictures(files, true);
+});
+$("im-drop").addEventListener("paste", (e) => { const files = clipboardImages(e); if (files.length) { e.preventDefault(); addPictures(files, false); } });
+["dragenter", "dragover"].forEach((ev) => $("im-drop").addEventListener(ev, (e) => { e.preventDefault(); $("im-drop").classList.add("over"); }));
+["dragleave", "drop"].forEach((ev) => $("im-drop").addEventListener(ev, () => $("im-drop").classList.remove("over")));
+$("im-drop").addEventListener("drop", (e) => { e.preventDefault(); addPictures(e.dataTransfer.files, false); });
+$("im-paste").onclick = async () => {
+  if (!navigator.clipboard || !navigator.clipboard.read) { note($("im-msg"), "warn", "This browser can't read the clipboard from a button. Click the box above and press Ctrl+V (⌘V on a Mac)."); return; }
+  try {
+    const files = [];
+    for (const item of await navigator.clipboard.read()) {
+      const type = item.types.find((t) => /^image\//.test(t));
+      if (type) files.push(new File([await item.getType(type)], "pasted." + type.split("/")[1], {type}));
+    }
+    if (!files.length) { note($("im-msg"), "warn", "There's no picture on the clipboard. Take a screenshot to the clipboard first (Windows: Win+Shift+S; Mac: Ctrl+Shift+Cmd+4)."); return; }
+    addPictures(files, false);
+  } catch (err) { note($("im-msg"), "warn", "The browser didn't allow reading the clipboard. Click the box above and press Ctrl+V (⌘V on a Mac) instead."); }
+};
+// Re-checks which figures are placed as you type.
+let refsTimer = null;
+$("aw-draft").addEventListener("input", () => { clearTimeout(refsTimer); refsTimer = setTimeout(() => { if (ASSIGN && pics().length) renderImages(); }, 900); });
+
+$("aw-docx").onclick = safe(async () => {
+  flushDraft();
+  const a = reloadAssign(), blocks = M.draftBlocks(a);
+  if (!(a.working_draft || "").trim() && !pics().length) { note($("im-msg"), "warn", "Write your draft or add pictures first."); return; }
+  for (const b of blocks) if (b.kind === "fig") b.image = await DE.pictureData(b.id);
+  download(E.safeName(a.title) + ".docx", O.makeDocx({title: a.title, blocks}), "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+  note($("im-msg"), "good", "Downloaded. It opens in Word, Pages, Google Docs and LibreOffice, with your pictures where you put [Figure] markers.");
+});
+$("aw-print").onclick = safe(async () => {
+  flushDraft();
+  const a = reloadAssign();
+  DE.printPage(M.draftHtml(a, await DE.pictureUrls(pics().map((x) => x.id))));
+});
+
+// ---- the assignment's presentation (its own deck, kept on the assignment)
+const editorHelpers = {esc, note, safe, busy, download, safeName: E.safeName, llm: () => llm(), needAI, onRetry,
+  stream: (mk, el) => streamTo(mk, el), speak: (t, x) => Speech.play(t, x), pixabayKey: () => M.loadPixabayKey(store)};
+const asgDeck = DE.deckEditor($("aw-deck-editor"), editorHelpers);
+function loadDeck() {
+  const id = ASSIGN.id;
+  asgDeck.open({
+    load: () => M.cleanDeck(assignments.get(id).deck),
+    save: (d) => saveAssign((a) => { a.deck = d; }),
+    defaultTitle: () => ASSIGN.title, subtitle: () => ASSIGN.course || "",
+    figures: () => pics(),
+    generators: [
+      {label: "Make slides from my draft and notes", primary: true,
+        check: () => { flushDraft(); flushNotes(); const a = reloadAssign(); return (a.working_draft || "").trim() || (a.notes || "").trim() ? "" :
+          "Your draft and notes are empty, so there's nothing of yours to make slides from yet. Use Plan slides from the brief to get a structure, or write your draft first."; },
+        prompt: (n) => { const a = reloadAssign(); return M.slidePrompts.fromWork(a, [a.working_draft ? "MY DRAFT:\n" + a.working_draft : "", a.notes ? "MY NOTES:\n" + a.notes : ""].filter(Boolean).join("\n\n"), n); },
+        after: " Check each one and make it yours."},
+      {label: "Plan slides from the brief", prompt: (n) => M.slidePrompts.plan(reloadAssign(), n)},
+    ],
+    feedback: (d) => M.slidePrompts.feedback(reloadAssign(), d),
+    onFeedback: (text, d) => { saveAssign((a) => { (a.drafts = a.drafts || []).push({text: M.deckText(d), feedback: "**Feedback on my slides**\n\n" + text, ts: E.nowIso()}); }); renderSaved(); },
+  });
+}
+function renderDeck() { asgDeck.refresh(); }
+function flushDeck() { asgDeck.flush(); }
+
+
+// ------------------------------------------------------------ teaching slides ---
+// Decks made from lessons or a topic, stored apart from assignments (store key
+// "decks"), so they never mix with an assignment's presentation.
+const teachDecks = new M.TeachingDecks(store);
+const teachEd = DE.deckEditor($("ts-editor"), editorHelpers);
+let TS_OPEN = null;
+function slidesHome(pickAsg, pickNames) {
+  teachEd.flush();
+  const asgs = assignments.list().filter((a) => M.lessonNames(a).length);
+  const modName = (k) => { try { return modules.get(k).name; } catch (e) { return ""; } };
+  const keep = pickAsg !== undefined ? pickAsg : $("ts-asg").value;
+  $("ts-asg").innerHTML = '<option value="">' + (asgs.length ? "Choose an assignment with lessons" : "No lessons yet: use a topic below") + "</option>" +
+    asgs.map((a) => '<option value="' + esc(a.id) + '">' + esc(a.title) + (modName(a.module) ? " (" + esc(modName(a.module)) + ")" : "") + "</option>").join("");
+  $("ts-asg").value = asgs.some((a) => a.id === keep) ? keep : "";
+  renderTsLessons(pickNames);
+  renderTsList();
+  if (!TS_OPEN) { $("ts-home").classList.remove("hidden"); $("ts-open").classList.add("hidden"); }
+}
+function renderTsLessons(pick) {
+  const id = $("ts-asg").value;
+  if (!id) { $("ts-lessons").innerHTML = ""; return; }
+  const names = M.lessonNames(assignments.get(id)), ticked = new Set(pick || names);
+  $("ts-lessons").innerHTML = '<p class="muted" style="margin:8px 0 0">Lessons to use:</p>' + names.map((n) => '<label class="check"><input type="checkbox" value="' + esc(n) + '"' +
+    (ticked.has(n) ? " checked" : "") + "> <span>" + esc(n) + "</span></label>").join("");
+}
+$("ts-asg").onchange = () => renderTsLessons();
+function renderTsList() {
+  const list = teachDecks.list();
+  $("ts-list").innerHTML = list.length ? list.map((d) => '<div class="list-item"><div><b>' + esc(d.title || "Untitled slides") + '</b><div class="muted">' +
+    d.slides.length + (d.slides.length === 1 ? " slide" : " slides") + " · " + esc(deckFrom(d)) + " · " + esc(String(d.updated_at || d.created_at).slice(0, 10)) + "</div></div>" +
+    '<div class="btns" style="margin-top:0;flex:0 0 auto"><button class="btn secondary" data-open="' + esc(d.id) + '">Open</button></div></div>').join("")
+    : '<p class="muted">None yet. Make some above, or click <b>Make teaching slides</b> under any lesson in an assignment\'s Learn tab.</p>';
+}
+function deckFrom(d) {
+  const s = d.source || {};
+  if (s.kind === "lessons") {
+    let t = ""; try { t = assignments.get(s.assignment).title; } catch (e) { t = "a deleted assignment"; }
+    return "from " + (s.lessons.length === 1 ? "the lesson " + s.lessons[0] : s.lessons.length + " lessons") + " in " + t;
+  }
+  return s.topic ? "about " + s.topic : "made by hand";
+}
+$("ts-list").addEventListener("click", (e) => { if (e.target.dataset.open) openTeachingDeck(e.target.dataset.open); });
+function teachingPrompt(id, n) {
+  const d = teachDecks.get(id), s = d.source || {};
+  let source = "", context = "";
+  if (s.kind === "lessons") {
+    let a;
+    try { a = assignments.get(s.assignment); } catch (e) { throw new Error("The assignment these lessons came from was deleted, so they can't be used again. Edit the slides by hand, or make new ones about a topic."); }
+    source = M.lessonSource(a, s.lessons);
+    if (!source.trim()) throw new Error("Those lessons are empty now. Teach them again in the assignment's Learn tab first.");
+    context = a.title + (a.course ? ", " + a.course : "");
+  } else {
+    try { const m = modules.get(s.module); context = m.name + (m.description ? ": " + m.description : ""); } catch (e) { /* no module */ }
+  }
+  return M.slidePrompts.teaching({source, topic: s.topic, audience: s.audience || "teach", n, context});
+}
+function openTeachingDeck(id, opts) {
+  opts = opts || {};
+  let d;
+  try { d = teachDecks.get(id); } catch (e) { TS_OPEN = null; slidesHome(); return; }
+  TS_OPEN = id;
+  $("ts-home").classList.add("hidden"); $("ts-open").classList.remove("hidden");
+  $("ts-from").textContent = "Teaching slides " + deckFrom(d) + ".";
+  teachEd.open({
+    load: () => teachDecks.get(id),
+    save: (nd) => { const cur = teachDecks.get(id); teachDecks.save(Object.assign(cur, nd, {id, source: cur.source, created_at: cur.created_at})); },
+    defaultTitle: () => (d.source && (d.source.topic || (d.source.lessons || [])[0])) || "Teaching slides",
+    extraControls: '<label class="check"><input type="checkbox" class="ts-autopics"' + (opts.pictures === false ? "" : " checked") + "> <span>Add pictures automatically when making slides</span></label>",
+    generators: [{label: "Make the slides again", primary: false, prompt: (n) => teachingPrompt(id, n),
+      autoPictures: () => { const c = $("ts-editor").querySelector(".ts-autopics"); return !c || c.checked; }}],
+  });
+  if (opts.n) { const sel = $("ts-editor").querySelector(".dk-n"); if (sel) sel.value = opts.n; }
+  if (opts.make) teachEd.run(0);
+}
+$("ts-back").onclick = () => { teachEd.flush(); TS_OPEN = null; slidesHome(); };
+$("ts-delete").onclick = () => {
+  const d = teachDecks.get(TS_OPEN);
+  if (!confirm("Delete \"" + (d.title || "these slides") + "\" and its pictures?")) return;
+  const gone = teachDecks.remove(TS_OPEN);
+  if (gone.length) M.mediaStore.remove(gone).catch(() => {});
+  gone.forEach(DE.forgetPicture);
+  TS_OPEN = null;
+  slidesHome();
+};
+$("ts-make").onclick = () => {
+  if (needAI()) return;
+  const asg = $("ts-asg").value, names = Array.from($("ts-lessons").querySelectorAll("input:checked")).map((x) => x.value), topic = $("ts-topic").value.trim();
+  const audience = $("ts-aud").value;
+  let source;
+  if (asg && names.length) source = {kind: "lessons", assignment: asg, lessons: names, audience, module: assignments.get(asg).module};
+  else if (topic) source = {kind: "topic", topic, audience, module: MOD || ""};
+  else { note($("ts-msg"), "warn", "Tick at least one lesson, or type a topic."); return; }
+  $("ts-msg").innerHTML = "";
+  const d = teachDecks.add({title: "", slides: [], source});
+  $("ts-topic").value = "";
+  openTeachingDeck(d.id, {make: true, n: $("ts-n").value, pictures: $("ts-pics").checked});
+};
+// From an assignment's Learn tab: straight to new slides made from those lessons.
+function slidesFromLessons(asgId, names) {
+  if (!names.length) return;
+  if (needAI()) return;
+  flushDraft(); flushNotes(); flushDeck();
+  const d = teachDecks.add({title: "", slides: [], source: {kind: "lessons", assignment: asgId, lessons: names, audience: "teach", module: assignments.get(asgId).module}});
+  TS_OPEN = d.id;
+  showTab("slides");
+  openTeachingDeck(d.id, {make: true});
+}
+
 // ------------------------------------------------------------ to-do list ---
 // A checklist made from the brief. Every change saves straight away.
 function changeTodos(change) {
@@ -1506,6 +1824,23 @@ $("yt-save").onclick = async () => {
   busy(btn, false);
 };
 $("yt-forget").onclick = () => { E.saveYouTubeKey(store, ""); fillYouTube(); note($("yt-msg"), "good", "YouTube key removed. The search links still work."); };
+function fillPixabay() {
+  const k = M.loadPixabayKey(store);
+  $("px-key").value = ""; $("px-key").placeholder = k ? "Saved (ends in " + k.slice(-4) + ")" : "Paste your key";
+  $("px-forget").classList.toggle("hidden", !k);
+}
+$("px-save").onclick = async () => {
+  const k = $("px-key").value.trim();
+  if (!k) { note($("px-msg"), "warn", "Paste your key first."); return; }
+  busy($("px-save"), true); thinking($("px-msg"));
+  try {
+    await M.searchPictures("pixabay", "piano", k);
+    M.savePixabayKey(store, k); fillPixabay();
+    note($("px-msg"), "good", "Key works and is saved. Pixabay now shows up in Find a picture on your slides.");
+  } catch (e) { note($("px-msg"), "bad", e.message); }
+  busy($("px-save"), false);
+};
+$("px-forget").onclick = () => { M.savePixabayKey(store, ""); fillPixabay(); note($("px-msg"), "good", "Pixabay key removed. Openverse and Wikimedia Commons still work."); };
 
 // ------------------------------------------------------------ backups ---
 function fillBackupInfo() {
@@ -1515,8 +1850,11 @@ function fillBackupInfo() {
   $("share-link").textContent = location.protocol === "https:" ? location.origin + location.pathname : "(appears here once the app is online)";
   $("version").textContent = "Learning Engine " + E.APP_VERSION;
 }
-function downloadBackup() {
-  download("learning-engine-backup-" + E.todayStr() + ".json", JSON.stringify(E.exportBackup(store), null, 1), "application/json");
+async function downloadBackup() {
+  const data = E.exportBackup(store);
+  data.decks = store.get("decks", {}) || {};
+  try { data.media = await M.mediaForBackup(data.assignments, data.decks); } catch (e) { showBanner("warn", "Your pictures couldn't be read, so this backup has your work without them."); }
+  download("learning-engine-backup-" + E.todayStr() + ".json", JSON.stringify(data, null, 1), "application/json");
   store.set("meta", Object.assign(store.get("meta", {}) || {}, {last_backup: E.nowIso()}));
   fillBackupInfo();
 }
@@ -1527,10 +1865,22 @@ $("bk-file").onchange = async (e) => {
   e.target.value = "";
   if (!file) return;
   try {
-    const counts = E.importBackup(store, JSON.parse(await file.text()));
-    note($("bk-msg"), "good", "Restored: " + counts.questions + " questions, progress for " + counts.topics + " topics and " + counts.assignments + " assignments" + (counts.modules ? ", " + counts.modules + " modules" : "") + ".");
+    const data = JSON.parse(await file.text());
+    const counts = E.importBackup(store, data), extra = await restoreSlidesAndPictures(data);
+    note($("bk-msg"), "good", "Restored: " + counts.questions + " questions, progress for " + counts.topics + " topics and " + counts.assignments + " assignments" + (counts.modules ? ", " + counts.modules + " modules" : "") + extra + ".");
   } catch (err) { note($("bk-msg"), "bad", err instanceof SyntaxError ? "That file isn't a Learning Engine backup." : err.message); }
 };
+// Teaching slide decks and pictures from a backup (added or replaced by id).
+async function restoreSlidesAndPictures(data) {
+  let decks = 0, pictures = 0;
+  if (data && data.decks && typeof data.decks === "object") {
+    const all = store.get("decks", {}) || {};
+    for (const [id, d] of Object.entries(data.decks)) { const c = M.cleanDeck(Object.assign({}, d, {id})); if (c && c.id === id) { all[id] = c; decks++; } }
+    store.set("decks", all);
+  }
+  try { pictures = await M.restoreMedia(data && data.media); } catch (e) { showBanner("warn", "Your work was restored, but this browser wouldn't store the pictures: " + e.message); }
+  return (decks ? ", " + decks + " slide decks" : "") + (pictures ? ", " + pictures + " pictures" : "");
+}
 $("bk-legacy").onclick = async () => {
   thinking($("bk-msg"));
   try {
@@ -1543,6 +1893,7 @@ $("bk-legacy").onclick = async () => {
 $("bk-wipe").onclick = () => {
   if (!confirm("Delete ALL your progress, questions, assignments and your key from this browser? Download a backup first if you might want it.")) return;
   for (const k of store.keys("")) store.remove(k);
+  try { indexedDB.deleteDatabase("learning-engine-media"); } catch (e) { /* nothing stored */ }
   location.reload();
 };
 function maybeRemindBackup() {
@@ -1807,3 +2158,5 @@ if (!E.isConfigured(SETTINGS)) {
 } else {
   maybeRemindBackup();
 }
+// Clears out pictures that nothing uses any more (deleted assignments, slides or decks).
+M.cleanUpMedia(store.get("assignments", {}) || {}, store.get("decks", {}) || {}).catch(() => {});

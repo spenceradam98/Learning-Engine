@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- Only this site's own scripts may run, plus pinned libraries from jsDelivr: the private AI
      (only if you choose "Private AI on this computer") and the PDF and slide text readers (only when you add slides).
-     Network calls go to the AI you pick. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://esm.run https://cdn.jsdelivr.net 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https: http://localhost:* http://127.0.0.1:*; manifest-src 'self'; worker-src 'self' blob:; base-uri 'none'; form-action 'none'; object-src 'none'">
+     Network calls go to the AI you pick, and to free picture libraries when you look for pictures for slides. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://esm.run https://cdn.jsdelivr.net 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https: http://localhost:* http://127.0.0.1:*; manifest-src 'self'; worker-src 'self' blob:; base-uri 'none'; form-action 'none'; object-src 'none'">
 <meta name="referrer" content="no-referrer">
 <title>Learning Engine</title>
 <meta name="description" content="An adaptive tutor for your music course modules and assignments.">
@@ -26,6 +26,7 @@
     <button data-tab="generate">Generate</button>
     <button data-tab="review">Weak spots</button>
     <button data-tab="assign">Modules</button>
+    <button data-tab="slides">Slides</button>
     <button data-tab="settings">Settings</button>
   </nav>
   <span id="ai"></span>
@@ -88,6 +89,36 @@
   <section id="tab-review" class="hidden"><div id="review-body"></div></section>
 
   <!-- MODULES (each one a folder holding its own assignments) -->
+  <section id="tab-slides" class="hidden">
+    <div class="card" id="ts-home">
+      <h2>Teaching slides</h2>
+      <p class="muted">Slide decks made from your lessons or any topic, for teaching a class, revising, or pitching an idea to your lecturers. The AI writes the slides and speaker notes and adds pictures from free picture libraries, with credits. Then change anything, swap pictures, or add your own. These are kept separate from the presentations you make for assignments in the writing coach.</p>
+      <h3>Make new slides</h3>
+      <div class="row">
+        <div><label for="ts-asg">From the lessons in</label><select id="ts-asg"></select></div>
+      </div>
+      <div id="ts-lessons"></div>
+      <div class="row">
+        <div><label for="ts-topic">Or about a topic (leave the lessons unticked)</label><input id="ts-topic" maxlength="200" placeholder="e.g. How a compressor works"></div>
+      </div>
+      <div class="row">
+        <div><label for="ts-aud">Who it's for</label><select id="ts-aud"><option value="teach">Teaching a class</option><option value="pitch">Pitching to my lecturers</option><option value="self">Revising myself</option></select></div>
+        <div><label for="ts-n">Slides</label><select id="ts-n"><option value="">Let the AI decide</option><option>6</option><option>8</option><option>10</option><option>12</option><option>15</option><option>20</option></select></div>
+      </div>
+      <label class="check"><input type="checkbox" id="ts-pics" checked> <span>Add pictures automatically (from Openverse and Wikimedia Commons)</span></label>
+      <div class="btns"><button class="btn" id="ts-make">Make slides</button></div>
+      <div id="ts-msg"></div>
+      <h3>My slide decks</h3>
+      <div id="ts-list"></div>
+    </div>
+    <div class="card hidden" id="ts-open">
+      <div class="btns" style="margin-top:0"><button class="btn secondary" id="ts-back">← All slide decks</button>
+        <button class="btn secondary" id="ts-delete">Delete this deck</button></div>
+      <p class="muted" id="ts-from"></p>
+      <div id="ts-editor"></div>
+    </div>
+  </section>
+
   <section id="tab-assign" class="hidden">
     <div id="mod-list-view">
       <div class="card">
@@ -206,7 +237,8 @@
           <div class="btns" style="margin-top:0"><button class="btn" id="ta-go">Teach all</button>
             <button class="btn secondary hidden" id="ta-cancel">Stop after this concept</button>
             <button class="btn secondary hidden" id="ta-save">Save all lessons to my notes</button>
-            <button class="btn secondary listen hidden" id="ta-listen">▶ Listen to all lessons</button></div>
+            <button class="btn secondary listen hidden" id="ta-listen">▶ Listen to all lessons</button>
+            <button class="btn secondary hidden" id="ta-slides">Make teaching slides from these lessons</button></div>
           <div id="ta-progress" class="hidden"><progress id="ta-bar-fill" value="0" max="1"></progress><p class="muted" id="ta-text"></p></div>
           <div id="ta-msg"></div>
         </div>
@@ -236,16 +268,39 @@
         <textarea id="aw-notes" style="min-height:320px" placeholder="Anything you want to remember: sources, ideas, questions for your teacher. Saves automatically."></textarea>
       </div>
       <div class="card hidden" id="ad-write">
-        <p class="note warn">Coaching only: this helps you plan, get unstuck and improve your own writing. It won't write the assignment for you.</p>
-        <h3>My draft <span class="saved-at" id="aw-draft-saved"></span></h3>
-        <textarea id="aw-draft" placeholder="Write or paste your draft here. It saves automatically as you type."></textarea>
-        <div class="btns"><button class="btn" id="aw-feedback">Get feedback on my draft</button>
-          <button class="btn secondary" id="aw-plan">Plan it: structure and guiding questions</button></div>
-        <h3>I'm stuck</h3>
-        <div class="row"><div><input id="aw-stuck" placeholder="Which part, and what have you tried?"></div>
-          <div style="flex:0 0 auto"><button class="btn secondary" id="aw-hint">Get hints</button></div></div>
-        <div id="aw-out" class="out" style="margin-top:16px"></div>
-        <h3>Saved</h3><div id="aw-saved" class="muted"></div>
+        <p class="note warn">Coaching only: this helps you plan, get unstuck and improve your own work. It won't write the assignment for you.</p>
+        <div id="aw-needs"></div>
+        <nav id="aw-mode" class="seg" aria-label="What you're making">
+          <button data-mode="text" class="active">Written work</button>
+          <button data-mode="deck">Presentation</button>
+        </nav>
+        <div id="aw-text">
+          <h3>My draft <span class="saved-at" id="aw-draft-saved"></span></h3>
+          <textarea id="aw-draft" placeholder="Write or paste your draft here. It saves automatically as you type. Paste a screenshot straight in to add it as a figure."></textarea>
+          <div class="btns"><button class="btn" id="aw-feedback">Get feedback on my draft</button>
+            <button class="btn secondary" id="aw-plan">Plan it: structure and guiding questions</button></div>
+          <h3>Images and screenshots <span class="saved-at" id="im-count"></span></h3>
+          <p class="muted">Add the screenshots or pictures the brief asks for. Paste one (Ctrl+V, or ⌘V on a Mac) straight into your draft or the box below, drop files on the box, or choose them. Each picture is a numbered figure: <b>[Figure 1]</b> in your draft marks where it goes when you download. Pictures you don't place go at the end.</p>
+          <div id="im-drop" class="drop" tabindex="0" aria-label="Drop or paste pictures here">
+            <span>Drop or paste pictures here</span>
+            <div class="btns" style="margin-top:8px;justify-content:center"><label class="btn secondary">Choose pictures<input type="file" id="im-file" accept="image/*" multiple hidden></label>
+              <button class="btn secondary" id="im-paste">Paste from clipboard</button></div>
+          </div>
+          <div id="im-msg"></div>
+          <div id="im-list" class="figs"></div>
+          <div class="btns"><button class="btn secondary" id="aw-docx">Download draft with pictures (Word)</button>
+            <button class="btn secondary" id="aw-print">Print or save as PDF</button></div>
+          <h3>I'm stuck</h3>
+          <div class="row"><div><input id="aw-stuck" placeholder="Which part, and what have you tried?"></div>
+            <div style="flex:0 0 auto"><button class="btn secondary" id="aw-hint">Get hints</button></div></div>
+          <div id="aw-out" class="out" style="margin-top:16px"></div>
+          <h3>Saved</h3><div id="aw-saved" class="muted"></div>
+        </div>
+        <div id="aw-deck" class="hidden">
+          <h3>My presentation for this assignment</h3>
+          <p class="muted">Turn your own draft and notes into slides. The AI only condenses what you've written into short points and speaker notes, and flags anything the brief asks for that you haven't covered yet. If you haven't written anything, it plans the slides with guiding questions instead. Edit everything after, and add your figures or other pictures to any slide. (Teaching slides made from lessons are kept apart, in the <b>Slides</b> tab.)</p>
+          <div id="aw-deck-editor"></div>
+        </div>
       </div>
       <div class="card hidden" id="ad-aquiz">
         <p>Quiz yourself on the concepts this assignment needs. It uses the same adaptive levels.</p>
@@ -312,6 +367,18 @@
         <div style="flex:0 0 auto"><button class="btn secondary" id="yt-forget">Remove</button></div></div>
       <div id="yt-msg"></div>
     </div>
+    <div class="card" id="px-card">
+      <h2>Pictures for slides (optional)</h2>
+      <p class="muted">Slides can already find pictures on <b>Openverse</b> and <b>Wikimedia Commons</b> with no key. A free Pixabay key adds Pixabay's photos to <b>Find a picture</b>. Google Images and Pinterest don't let other apps search them, so those open in a new tab instead.</p>
+      <details><summary class="muted">How to get a free Pixabay key (2 minutes)</summary>
+        <ol class="muted"><li>Make a free account at <a href="https://pixabay.com/accounts/register/" target="_blank" rel="noopener noreferrer">pixabay.com</a>.</li>
+          <li>Open <a href="https://pixabay.com/api/docs/" target="_blank" rel="noopener noreferrer">the API page</a> while signed in: your key is shown under <b>Parameters</b> next to "key".</li>
+          <li>Copy it here. It's saved only in this browser and never put in backups.</li></ol></details>
+      <div class="row" style="margin-top:8px"><div><label for="px-key">Pixabay API key</label><input id="px-key" type="password" autocomplete="off" spellcheck="false"></div>
+        <div style="flex:0 0 auto"><button class="btn" id="px-save">Save key</button></div>
+        <div style="flex:0 0 auto"><button class="btn secondary" id="px-forget">Remove</button></div></div>
+      <div id="px-msg"></div>
+    </div>
     <div class="card" id="theme-card">
       <h2>Look: choose a theme</h2>
       <p class="muted">Pick the colours you like. It's saved in this browser.</p>
@@ -367,6 +434,13 @@
     <p class="muted" id="version"></p>
   </section>
 </main>
+<!-- Presenting slides full screen -->
+<div id="show" class="hidden" role="dialog" aria-label="Presenting">
+  <div id="show-stage"></div>
+  <div id="show-notes" class="hidden"></div>
+  <div id="show-bar"><button id="show-prev" aria-label="Previous slide">◀</button><span id="show-pos"></span><button id="show-next" aria-label="Next slide">▶</button>
+    <button id="show-toggle-notes">Notes (N)</button><button id="show-exit">Exit (Esc)</button></div>
+</div>
 <!-- Read-aloud player: keeps playing while you move around the app -->
 <div id="player" class="hidden" role="region" aria-label="Read aloud">
   <div class="player-title"><span aria-hidden="true">🎧</span> <span id="pl-title"></span> <span class="muted" id="pl-pos"></span></div>
