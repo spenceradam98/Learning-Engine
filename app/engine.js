@@ -1389,18 +1389,129 @@ export async function lessonSteps(llm, a, c) {
   return {role: "assistant", content: lessonStepsMarkdown(lesson), steps: lesson.steps, recap: lesson.recap, shown: 1, answers: {}};
 }
 
+// ---- lessons in the notes ----
+// A lesson goes into the notes as a "## Lesson: <name>" section. Whether a part
+// is "already in your notes" is worked out from the notes themselves, so
+// clearing the notes (or deleting a lesson from them) lets you add it again.
+// Follow-up questions go inside their own lesson's section, right after the
+// step you asked them at (or at the end of the lesson), never at the bottom.
+
+const squash = (s) => String(s || "").replace(/\s+/g, " ").trim();
+const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+// The text a message adds to the notes.
+const noteText = (m) => (m.role === "user" ? "Q: " + m.content : m.content).trim();
+// A step lesson's text split into its steps (and recap), so follow-ups can sit between them.
+function lessonChunks(m) {
+  const t = noteText(m);
+  if (!m.steps) return [t];
+  return t.split(/\n(?=### (?:Step \d+|Recap)\n)/).map((s) => s.trim()).filter(Boolean);
+}
+// Where "## Lesson: <name>" starts in the notes (-1 if it isn't there).
+function lessonHeadingAt(notes, name) {
+  const m = new RegExp("(^|\\n)## Lesson: " + reEsc(name) + "[ \\t]*(\\n|$)").exec(notes || "");
+  return m ? m.index + m[1].length : -1;
+}
+// Which messages of a lesson are in the notes: [true/false per message].
+function savedMask(a, name) {
+  const msgs = (a.lessons || {})[name] || [], notes = a.notes || "", flat = squash(notes);
+  const heading = lessonHeadingAt(notes, name) >= 0 || new RegExp("(^|\\n)## Lesson: " + reEsc(name) + " \\(continued\\)").test(notes);
+  const trusted = heading ? Math.min(((a.saved_lessons || {})[name] || 0), msgs.length) : 0;
+  // Found word for word, or saved before and its lesson heading is still there (you may have tidied the text).
+  return msgs.map((m, i) => i < trusted || (flat.length > 0 && lessonChunks(m).every((c) => flat.includes(squash(c)))));
+}
+// Follow-ups as {step, text} groups: a question with its answer.
+function followupGroups(msgs, idx) {
+  const out = [];
+  for (const i of idx) {
+    const m = msgs[i];
+    if (m.role === "user" || !out.length || out[out.length - 1].closed) out.push({step: m.step, parts: [], closed: false});
+    const g = out[out.length - 1];
+    g.parts.push(noteText(m));
+    if (g.step == null && m.step != null) g.step = m.step;
+    if (m.role !== "user") g.closed = true;
+  }
+  return out.map((g) => ({step: g.step, text: g.parts.join("\n\n")}));
+}
+// A whole lesson section, with each follow-up after the step it was asked at.
+function lessonSection(msgs, name) {
+  const main = msgs[0], rest = followupGroups(msgs, msgs.map((_, i) => i).slice(1));
+  const blocks = [];
+  if (main.steps) {
+    const chunks = lessonChunks(main);
+    chunks.forEach((c, k) => {
+      blocks.push(c);
+      // Chunk k is step k (the recap comes last).
+      if (k < main.steps.length) rest.filter((g) => g.step === k).forEach((g) => blocks.push(g.text));
+    });
+    rest.filter((g) => g.step == null || g.step >= main.steps.length || g.step < 0).forEach((g) => blocks.push(g.text));
+  } else {
+    blocks.push(noteText(main), ...rest.map((g) => g.text));
+  }
+  return "## Lesson: " + name + "\n\n" + blocks.join("\n\n");
+}
+// Puts `block` into the notes at `at`, with a blank line either side.
+function insertBlock(notes, at, block) {
+  const before = notes.slice(0, at).replace(/\s+$/, ""), after = notes.slice(at).replace(/^\s+/, "");
+  return (before ? before + "\n\n" : "") + block.trim() + (after ? "\n\n" + after.replace(/\s+$/, "") : "") + "\n";
+}
+// Where a new lesson section goes: before the next lesson (in concept order) already in the notes, else at the end.
+function lessonSlot(a, name) {
+  const order = (a.concepts || []).map((c) => c.name);
+  for (const n of Object.keys(a.lessons || {})) if (!order.includes(n)) order.push(n);
+  const notes = a.notes || "";
+  for (const n of order.slice(order.indexOf(name) + 1)) {
+    const at = lessonHeadingAt(notes, n);
+    if (at >= 0) return at;
+  }
+  return notes.length;
+}
+// Where the lesson's section ends: the next "## " heading after its own text.
+function lessonSectionEnd(notes, start, msgs) {
+  const nextLesson = (from) => { const m = /\n## (Lesson|Quiz): /.exec(notes.slice(from)); return m ? from + m.index : notes.length; };
+  let bodyEnd = notes.indexOf("\n", start);
+  if (bodyEnd < 0) return notes.length;
+  for (const m of msgs) {
+    for (const c of lessonChunks(m)) {
+      const at = notes.indexOf(c, start);
+      if (at >= 0 && at < nextLesson(bodyEnd)) bodyEnd = Math.max(bodyEnd, at + c.length);
+    }
+  }
+  const m = /\n## /.exec(notes.slice(bodyEnd));
+  return m ? bodyEnd + m.index : notes.length;
+}
+
 // Copies a "Teach me" lesson (and its follow-ups) into the assignment's notes.
-// Only the part not already saved is added, so pressing it twice never doubles up.
-// Returns how many new messages were added (0 = already in your notes).
-export function lessonToNotes(a, name) {
+// Only the parts not already in the notes are added, so pressing it twice never
+// doubles up. `again: true` adds a fresh copy of the whole lesson anyway.
+// Returns how many messages were added (0 = already in your notes).
+export function lessonToNotes(a, name, opts = {}) {
   const msgs = ((a.lessons || {})[name] || []);
+  if (!msgs.length) return 0;
   a.saved_lessons = a.saved_lessons || {};
-  const from = Math.min(a.saved_lessons[name] || 0, msgs.length);
-  const fresh = msgs.slice(from);
-  if (!fresh.length) return 0;
-  const body = fresh.map((m) => m.role === "user" ? "Q: " + m.content : m.content).join("\n\n");
-  const heading = from ? "## Lesson: " + name + " (continued)" : "## Lesson: " + name;
-  a.notes = ((a.notes || "").replace(/\s+$/, "") + (a.notes && a.notes.trim() ? "\n\n" : "") + heading + "\n\n" + body.trim()).trim() + "\n";
+  const mask = opts.again ? msgs.map(() => false) : savedMask(a, name);
+  const fresh = msgs.map((_, i) => i).filter((i) => !mask[i]);
+  if (!fresh.length) { a.saved_lessons[name] = msgs.length; return 0; }
+  let notes = a.notes || "";
+  const start = lessonHeadingAt(notes, name);
+  if (opts.again || !mask[0] || start < 0) {
+    // The lesson itself is missing: add the whole section where it belongs.
+    notes = insertBlock(notes, opts.again && start >= 0 ? lessonSectionEnd(notes, start, msgs) : lessonSlot(a, name), lessonSection(msgs, name));
+  } else {
+    // Only follow-ups are new: put each under its step, inside this lesson.
+    const main = msgs[0];
+    for (const g of followupGroups(msgs, fresh)) {
+      const s = lessonHeadingAt(notes, name), end = lessonSectionEnd(notes, s, msgs);
+      let at = end;
+      if (main.steps && g.step != null && g.step >= 0 && g.step < main.steps.length) {
+        const first = notes.indexOf(lessonChunks(main)[0], s);
+        const nextHead = g.step + 1 < main.steps.length ? "### Step " + (g.step + 2) + "\n" : "### Recap\n";
+        const hit = first >= 0 ? notes.indexOf("\n" + nextHead, first) : -1;
+        if (hit >= 0 && hit < end) at = hit + 1;
+      }
+      notes = insertBlock(notes, at, g.text);
+    }
+  }
+  a.notes = notes;
   a.saved_lessons[name] = msgs.length;
   return fresh.length;
 }
@@ -1433,8 +1544,13 @@ export function quizToNotes(store, key, r, extra) {
 }
 // True when every part of the lesson is already in the notes.
 export function lessonSaved(a, name) {
-  const msgs = ((a.lessons || {})[name] || []);
-  return msgs.length > 0 && ((a.saved_lessons || {})[name] || 0) >= msgs.length;
+  const mask = savedMask(a, name);
+  return mask.length > 0 && mask.every(Boolean);
+}
+// True when some of the lesson is in the notes but not all of it.
+export function lessonPartlySaved(a, name) {
+  const mask = savedMask(a, name);
+  return mask.some(Boolean) && !mask.every(Boolean);
 }
 
 // ------------------------------------------------------------ teach all ---
