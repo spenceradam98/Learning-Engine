@@ -1138,17 +1138,23 @@ function onProvider() {
   setModelChoices(null, saved.model || p.model);
   if (k !== "local") loadModels(true);
 }
-function setModelChoices(models, want) {
-  const sel = $("set-model-pick");
+// models: the service's list (null if not loaded). strict: that list is the
+// whole truth (Google's own list), so a saved model missing from it is swapped
+// for the nearest one. Returns the model it switched away from, if any.
+function setModelChoices(models, want, strict) {
+  const sel = $("set-model-pick"), k = $("set-provider").value;
   const ids = (models || []).map((m) => m.id);
+  let replaced = null;
+  if (strict && want && ids.length && !ids.includes(want)) { replaced = want; want = E.nearestModel(want, ids, k); }
   if (want && !ids.includes(want)) ids.unshift(want);  // keep the saved one visible even if not listed
   sel.innerHTML = ids.map((id) => {
     const m = (models || []).find((x) => x.id === id);
-    return '<option value="' + esc(id) + '">' + esc(id) + (m && m.free && $("set-provider").value === "openrouter" ? " (free)" : "") + "</option>";
+    return '<option value="' + esc(id) + '">' + esc(id) + (m && m.free && k === "openrouter" ? " (free)" : "") + "</option>";
   }).join("") + '<option value="__type">Type a model name myself...</option>';
   sel.value = want && ids.includes(want) ? want : (ids[0] || "__type");
   $("set-model").value = want || "";
   $("set-model-type-wrap").classList.toggle("hidden", sel.value !== "__type");
+  return replaced;
 }
 $("set-model-pick").onchange = () => $("set-model-type-wrap").classList.toggle("hidden", $("set-model-pick").value !== "__type");
 async function loadModels(quiet) {
@@ -1160,11 +1166,23 @@ async function loadModels(quiet) {
   }
   if (f.provider === "custom" && !f.url) { msg.textContent = "Enter the API address first."; return; }
   msg.textContent = "Loading the list of models...";
+  const want = modelValue() || f.model, strict = !!E.PROVIDERS[f.provider].modelsUrl;
   try {
     MODELS = await E.listModels(f);
-    setModelChoices(MODELS, modelValue() || f.model);
-    msg.textContent = MODELS.length + " models available. Pick one, or keep the suggested one.";
+    if ($("set-provider").value !== f.provider) return;  // switched service while loading
+    const gone = setModelChoices(MODELS, want, strict);
+    msg.textContent = MODELS.length + " models available for your key." + (gone
+      ? " " + gone + " isn't available any more, so " + modelValue() + " is picked instead. Click Save to use it."
+      : " Pick one, or keep the suggested one.");
   } catch (e) {
+    if ($("set-provider").value !== f.provider) return;
+    const backup = E.FALLBACK_MODELS[f.provider];
+    if (backup) {
+      MODELS = backup.map((id) => ({id, free: false}));
+      setModelChoices(MODELS, want);
+      msg.textContent = e.message + " Showing the usual models instead.";
+      return;
+    }
     msg.textContent = e.message + " You can type a model name instead.";
     if (!quiet) { $("set-model-pick").value = "__type"; $("set-model-type-wrap").classList.remove("hidden"); }
   }

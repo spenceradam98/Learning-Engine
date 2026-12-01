@@ -28,7 +28,7 @@ PROVIDERS = {
     "gemini": {
         "label": "Google Gemini (free tier)",
         "url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-        "model": "gemini-2.5-flash",
+        "model": "gemini-flash-latest",
         "needs_key": True,
         "key_url": "https://aistudio.google.com/apikey",
     },
