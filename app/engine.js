@@ -4,7 +4,7 @@
 // This mirrors the Python engine in ../engine (same data format), so backups
 // move between the two.
 
-export const APP_VERSION = "2.5.0";
+export const APP_VERSION = "2.5.1";
 
 // ---------------------------------------------------------------- settings ---
 
@@ -29,7 +29,9 @@ export const PROVIDERS = {
   gemini: {
     label: "Google Gemini (free tier)",
     url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-    model: "gemini-2.5-flash", needsKey: true, keyUrl: "https://aistudio.google.com/apikey",
+    model: "gemini-flash-latest", needsKey: true, keyUrl: "https://aistudio.google.com/apikey",
+    // Google's own model list says which models a key can use (and what they can do).
+    modelsUrl: "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000",
   },
   groq: {
     label: "Groq (free tier, very fast)",
@@ -179,7 +181,8 @@ export function loadSettings(store, providerOverride) {
   return {
     provider, label: p.label, kind: p.kind,
     url: (provider === "custom" ? mine.url : p.url) || p.url,
-    model: (p.kind === "http" && mine.model) || p.model,
+    // Web-API services (no "kind" means web API too) keep the model you picked.
+    model: ((!p.kind || p.kind === "http") && mine.model) || p.model,
     apiKey: mine.apiKey || "",
     needsKey: p.needsKey, keyless: !!p.keyless,
   };
@@ -225,6 +228,7 @@ export function reasoningEffort(provider, model) {
   if (provider !== "gemini") return null;
   const m = String(model || "").toLowerCase();
   if (/2\.5-flash/.test(m)) return "none";
+  if (/-latest$/.test(m)) return "low";
   if (/gemini-(2\.5|[3-9])/.test(m)) return "low";
   return null;
 }
@@ -312,7 +316,7 @@ export class LLM {
         this.onRetry(0);
         if (e instanceof Timeout)
           throw this.offlineOr(name + " didn't answer within " + this.timeoutSec + " seconds, even after a few tries. " +
-            "It's probably overloaded. Wait a minute and try again, or pick a lighter model (such as gemini-2.5-flash-lite) or another service in Settings.");
+            "It's probably overloaded. Wait a minute and try again, or pick a lighter model (such as gemini-flash-lite-latest) or another service in Settings.");
         throw this.offlineOr("Couldn't get an answer from " + name + ", even after a few tries. Usually this means the free service is " +
           "overloaded or your free daily limit is used up. Wait a minute and try again, or pick another model or service in Settings.");
       }
@@ -708,6 +712,9 @@ export function parseModels(data, provider) {
     if (!id || seen.has(id) || NOT_CHAT.some((w) => low.includes(w))) continue;
     // Gemma models on Gemini's API reject the instructions this app sends.
     if (provider === "gemini" && low.startsWith("gemma")) continue;
+    // Google's list says what each model can do; keep only ones that can chat.
+    const methods = it.supportedGenerationMethods;
+    if (Array.isArray(methods) && !methods.includes("generateContent")) continue;
     seen.add(id);
     out.push({id, free: isFree(it)});
   }
@@ -725,12 +732,16 @@ export async function listModels(settings, fetchFn) {
   if (!settings.url) throw new LLMError("No API address set.");
   if (settings.needsKey && !settings.apiKey && settings.provider !== "openrouter")
     throw new LLMError("Paste your API key first, then the model list can be loaded.");
+  const own = (PROVIDERS[settings.provider] || {}).modelsUrl;
   const headers = {};
-  if (settings.apiKey) headers.Authorization = "Bearer " + settings.apiKey;
+  if (settings.apiKey) {
+    if (own && settings.provider === "gemini") headers["x-goog-api-key"] = settings.apiKey;
+    else headers.Authorization = "Bearer " + settings.apiKey;
+  }
   let r;
   const ctl = typeof AbortController !== "undefined" ? new AbortController() : null;
   const timer = setTimeout(() => ctl && ctl.abort(), 15000);
-  try { r = await fetchFn(modelsUrl(settings.url), {headers, signal: ctl ? ctl.signal : undefined}); } catch (e) {
+  try { r = await fetchFn(own || modelsUrl(settings.url), {headers, signal: ctl ? ctl.signal : undefined}); } catch (e) {
     throw new LLMError("Couldn't load the model list (no answer from the service). The suggested model usually works.");
   } finally { clearTimeout(timer); }
   if (!r.ok) {
@@ -744,6 +755,43 @@ export async function listModels(settings, fetchFn) {
   const models = parseModels(data, settings.provider);
   if (!models.length) throw new LLMError("The provider didn't list any chat models. You can type a model name instead.");
   return models;
+}
+
+// Shown when a service's model list can't be loaded, so there is still a choice.
+// The "-latest" names always point at Google's current version.
+export const FALLBACK_MODELS = {
+  gemini: ["gemini-flash-latest", "gemini-flash-lite-latest", "gemini-pro-latest"],
+};
+
+// When the model you saved isn't offered any more, find the closest one that is:
+// the same family (pro / flash-lite / flash) and newest, else the service's
+// suggested model, else the first one listed.
+export function nearestModel(want, ids, provider) {
+  if (!ids || !ids.length) return want || "";
+  if (want && ids.includes(want)) return want;
+  const w = String(want || "").toLowerCase();
+  const family = /pro/.test(w) ? "pro" : /lite/.test(w) ? "lite" : /flash/.test(w) ? "flash" : "";
+  const inFamily = (id) => {
+    const l = id.toLowerCase();
+    if (family === "pro") return /pro/.test(l);
+    if (family === "lite") return /flash-lite/.test(l);
+    if (family === "flash") return /flash/.test(l) && !/lite/.test(l);
+    return false;
+  };
+  const stable = (id) => !/(preview|exp|tts|thinking)/i.test(id);
+  const fam = ids.filter(inFamily);
+  const latest = fam.find((id) => /-latest$/.test(id));
+  if (latest) return latest;
+  const famStable = fam.filter(stable);
+  if (famStable.length) return famStable.slice().sort(byVersionDesc)[0];
+  if (fam.length) return fam.slice().sort(byVersionDesc)[0];
+  const suggested = (PROVIDERS[provider] || {}).model;
+  if (suggested && ids.includes(suggested)) return suggested;
+  return ids[0];
+}
+function byVersionDesc(a, b) {
+  const v = (id) => parseFloat((id.match(/(\d+(?:\.\d+)?)/) || [0, 0])[1]);
+  return v(b) - v(a);
 }
 
 // ---------------------------------------------------------------- prompts ---

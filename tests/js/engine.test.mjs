@@ -778,3 +778,38 @@ test("a basic to-do list can be made from the brief without the AI, and is in th
   E.todoOps.toggle(a, a.todos[0].id);
   assert.match(E.assignmentMarkdown(a), /## To-do list\n\n- \[x\] Compose a 16-bar[^\n]*\(Chrome Music Lab\)\n- \[ \] Use at least two/);
 });
+
+test("the model you pick for Gemini, Groq or OpenRouter is remembered", () => {
+  const st = new E.Store();
+  E.saveSettings(st, {provider: "gemini", model: "gemini-flash-latest", apiKey: "k"});
+  assert.equal(E.loadSettings(st).model, "gemini-flash-latest");
+  E.saveSettings(st, {provider: "groq", model: "qwen-x", apiKey: "g"});
+  assert.equal(E.loadSettings(st).model, "qwen-x");
+  assert.equal(E.loadSettings(st, "gemini").model, "gemini-flash-latest");
+  assert.equal(E.loadSettings(new E.Store(), "gemini").model, E.PROVIDERS.gemini.model);  // nothing saved: suggested
+});
+
+test("Gemini model list comes from Google's own list, keeping only models that can chat", async () => {
+  let seen;
+  const body = {models: [
+    {name: "models/gemini-flash-latest", supportedGenerationMethods: ["generateContent", "countTokens"]},
+    {name: "models/gemini-3-flash", supportedGenerationMethods: ["generateContent"]},
+    {name: "models/text-embedding-004", supportedGenerationMethods: ["embedContent"]},
+    {name: "models/some-new-thing", supportedGenerationMethods: ["predict"]},
+  ]};
+  const out = await E.listModels(settings({provider: "gemini", apiKey: "secret"}), async (url, opts) => {
+    seen = [url, opts.headers]; return fakeResponse(200, body); });
+  assert.ok(seen[0].startsWith("https://generativelanguage.googleapis.com/v1beta/models"));
+  assert.deepEqual(seen[1], {"x-goog-api-key": "secret"});
+  assert.deepEqual(out.map((m) => m.id), ["gemini-3-flash", "gemini-flash-latest"]);
+});
+
+test("a saved model that's no longer offered is swapped for the nearest one", () => {
+  const ids = ["gemini-3-flash", "gemini-3-pro", "gemini-flash-latest", "gemini-flash-lite-latest", "gemini-pro-latest"];
+  assert.equal(E.nearestModel("gemini-2.5-flash", ids, "gemini"), "gemini-flash-latest");
+  assert.equal(E.nearestModel("gemini-2.5-flash-lite", ids, "gemini"), "gemini-flash-lite-latest");
+  assert.equal(E.nearestModel("gemini-2.5-pro", ids, "gemini"), "gemini-pro-latest");
+  assert.equal(E.nearestModel("gemini-flash-latest", ids, "gemini"), "gemini-flash-latest");
+  assert.equal(E.nearestModel("gemini-2.5-flash", ["gemini-2.0-flash", "gemini-3-flash", "gemini-3-flash-preview"], "gemini"), "gemini-3-flash");
+  assert.equal(E.nearestModel("mystery", ["b", "gemini-flash-latest"], "gemini"), "gemini-flash-latest");
+});
