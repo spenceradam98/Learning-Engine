@@ -166,3 +166,10 @@ a.btn.small { padding: 6px 12px; }
 button.linkish { background: none; border: 0; padding: 0; font: inherit; color: var(--accent); cursor: pointer; text-decoration: underline; }
 .todo .find-lesson { color: var(--accent); text-decoration: none; font-weight: 600; }
 .todo .find-lesson:hover { text-decoration: underline; }
+#ta-bar { margin-bottom: 8px; }
+#ta-progress { margin-top: 10px; }
+#ta-progress p { margin: 4px 0 0; font-size: 13px; }
+.ta-state { font-size: 12px; margin-left: 6px; vertical-align: middle; }
+.ta-state.teaching { background: var(--accent); color: var(--accent-text); }
+.ta-state.done { background: var(--good-bg); color: var(--good); }
+.ta-state.failed { background: var(--bad-bg); color: var(--bad); }

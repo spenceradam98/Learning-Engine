@@ -1437,6 +1437,95 @@ export function lessonSaved(a, name) {
   return msgs.length > 0 && ((a.saved_lessons || {})[name] || 0) >= msgs.length;
 }
 
+// ------------------------------------------------------------ teach all ---
+// "Teach all" teaches every key concept of an assignment, one after another.
+// Concepts that already have a lesson are skipped, so stopping part way (or a
+// failure) never loses anything: pressing it again carries on where it stopped.
+
+// How far Teach all has got: {total, taught, left: [concept, ...]}.
+export function teachAllStatus(a) {
+  const cs = a.concepts || [], lessons = a.lessons || {};
+  const left = cs.filter((c) => !(lessons[c.name] || []).length);
+  return {total: cs.length, taught: cs.length - left.length, left};
+}
+// Errors that will fail for every concept too (bad key, no AI, daily limit):
+// Teach all stops instead of trying the rest.
+export function stopsTeachAll(e) {
+  return /rejected your key|No AI chosen|No API key|doesn't know the model|usage limit|offline/i.test(String((e && e.message) || e));
+}
+// One concept's lesson: the interactive step-by-step kind, or a plain lesson if
+// the AI can't manage that format.
+export async function teachOne(llm, a, c) {
+  try {
+    return await lessonSteps(llm, a, c);
+  } catch (e) {
+    if (stopsTeachAll(e)) throw e;
+    const text = (await llm.chat(prompts.learn(a, c), {temperature: 0.6, maxTokens: 600})).trim();
+    if (!text) throw new LLMError("The AI sent an empty lesson.");
+    return {role: "assistant", content: text};
+  }
+}
+// Runs Teach all. Each concept is tried up to 1 + retryDelays.length times
+// (the AI client already waits and retries when a service is busy; this covers
+// replies that come back broken). `opts`:
+//   teach(c) -> Promise   teaches and saves one concept
+//   isTaught(c) -> bool   checked just before each concept (you may have taught it meanwhile)
+//   cancelled() -> bool   checked between concepts and retries
+//   onStatus(i, state, info)  state: skipped | teaching | retrying | done | failed
+//   gap: seconds to wait between concepts (rate limits); sleep(sec)
+// Returns {taught: [names], skipped: [names], failed: [{name, error}], cancelled, stopped (message or "")}.
+export async function teachAll(concepts, opts) {
+  const sleep = opts.sleep || ((s) => sleepMs(s * 1000));
+  const retryDelays = opts.retryDelays || [5, 15];
+  const cancelled = opts.cancelled || (() => false), onStatus = opts.onStatus || (() => {});
+  const out = {taught: [], skipped: [], failed: [], cancelled: false, stopped: ""};
+  let asked = 0;
+  for (let i = 0; i < concepts.length; i++) {
+    const c = concepts[i];
+    if (cancelled()) { out.cancelled = true; break; }
+    if (opts.isTaught(c)) { out.skipped.push(c.name); onStatus(i, "skipped"); continue; }
+    if (asked++ && opts.gap) {
+      await sleep(opts.gap);
+      if (cancelled()) { out.cancelled = true; break; }
+    }
+    let err = null;
+    for (let t = 0; ; t++) {
+      onStatus(i, "teaching", {attempt: t + 1});
+      try { await opts.teach(c); err = null; break; } catch (e) { err = e; }
+      if (t >= retryDelays.length || stopsTeachAll(err) || cancelled()) break;
+      onStatus(i, "retrying", {wait: retryDelays[t], error: err.message});
+      await sleep(retryDelays[t]);
+    }
+    if (!err) { out.taught.push(c.name); onStatus(i, "done"); continue; }
+    out.failed.push({name: c.name, error: err.message || String(err)});
+    onStatus(i, "failed", {error: err.message || String(err)});
+    if (stopsTeachAll(err)) { out.stopped = err.message; break; }
+  }
+  return out;
+}
+// Copies every concept's lesson into the notes, in the order of the concepts,
+// adding only what isn't there yet. Returns the names of the lessons added.
+export function allLessonsToNotes(a) {
+  const names = (a.concepts || []).map((c) => c.name);
+  for (const n of Object.keys(a.lessons || {})) if (!names.includes(n)) names.push(n);
+  return names.filter((n) => lessonToNotes(a, n) > 0);
+}
+// True when there are lessons and every one is in the notes already.
+export function allLessonsSaved(a) {
+  const names = Object.keys(a.lessons || {}).filter((n) => (a.lessons[n] || []).length);
+  return names.length > 0 && names.every((n) => lessonSaved(a, n));
+}
+// Every lesson, in concept order, as one text to listen to.
+export function allLessonsListenText(a) {
+  const out = [];
+  for (const c of a.concepts || []) {
+    const msgs = (a.lessons || {})[c.name] || [];
+    if (!msgs.length) continue;
+    out.push("# " + c.name, "", ...msgs.map((m) => m.role === "user" ? "You asked: " + m.content : m.steps ? lessonListenText(m) : m.content), "");
+  }
+  return out.join("\n");
+}
+
 // Assignment work as a Markdown file you can keep, print or hand in alongside your draft.
 export function assignmentMarkdown(a) {
   const out = ["# " + a.title, ""];

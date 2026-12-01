@@ -201,7 +201,15 @@
       </div>
       <div class="card" id="ad-learn">
         <h3 style="margin-top:0">Key concepts for this assignment</h3>
-        <p class="muted">Open as many lessons as you like: each one stays under its concept. Click <b>Save to my notes</b> to keep a lesson in this assignment's notes.</p>
+        <p class="muted">Open as many lessons as you like: each one stays under its concept. Click <b>Save to my notes</b> to keep a lesson in this assignment's notes, or <b>Teach all</b> to have every concept taught in one go.</p>
+        <div id="ta-bar" class="hidden">
+          <div class="btns" style="margin-top:0"><button class="btn" id="ta-go">Teach all</button>
+            <button class="btn secondary hidden" id="ta-cancel">Stop after this concept</button>
+            <button class="btn secondary hidden" id="ta-save">Save all lessons to my notes</button>
+            <button class="btn secondary listen hidden" id="ta-listen">▶ Listen to all lessons</button></div>
+          <div id="ta-progress" class="hidden"><progress id="ta-bar-fill" value="0" max="1"></progress><p class="muted" id="ta-text"></p></div>
+          <div id="ta-msg"></div>
+        </div>
         <div id="ad-concepts"></div>
       </div>
       <div class="card hidden" id="ad-todo">
