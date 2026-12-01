@@ -348,6 +348,7 @@ function loadReview() {
 // Each module is a folder: its own questions, progress, notes and assignments.
 function loadModules() {
   flushModNotes();
+  flushTopicNotes();
   MOD = null;
   $("assign-detail").classList.add("hidden");
   $("mod-view").classList.add("hidden");
@@ -390,6 +391,7 @@ $("mf-save").onclick = async () => {
 
 function openModule(key) {
   flushModNotes();
+  flushTopicNotes();
   const m = modules.get(key);
   MOD = key;
   $("mod-list-view").classList.add("hidden");
@@ -415,6 +417,9 @@ function openModule(key) {
     : '<p class="muted">No assignments in this module yet. Add one and paste in the brief.</p>';
   resetClasses();
   modRes.render();
+  $("tp-form").classList.add("hidden");
+  $("mv-notes-msg").innerHTML = "";
+  renderTopics();
 }
 $("mv-back").onclick = () => loadModules();
 $("mv-quiz").onclick = () => startQuiz(MOD);
@@ -488,6 +493,392 @@ const flushModNotes = (() => {
   return flush;
 })();
 
+// ---------------------------------------------------------------- topics ---
+// A module can be divided into topics. Each topic has its own tab with its own
+// key concepts (each with a "Teach me" lesson) and its own notes.
+const TOPIC_SEL = {};  // the open topic tab for each module this visit
+let TT = null;  // Teach all running on a topic: {mod, id, name, cancel, current, done, total}
+const plural = (n, word) => n + " " + word + (n === 1 ? "" : "s");
+function curTopic() {
+  if (!MOD || !modules.has(MOD)) return null;
+  const ts = E.moduleTopics(modules.get(MOD));
+  return ts.find((t) => t.id === TOPIC_SEL[MOD]) || ts[0] || null;
+}
+function topicOptions(excludeId, first) {
+  const ts = MOD && modules.has(MOD) ? E.moduleTopics(modules.get(MOD)) : [];
+  return (first ? '<option value="">' + esc(first) + "</option>" : "") +
+    ts.filter((t) => t.id !== excludeId).map((t) => '<option value="' + esc(t.id) + '">' + esc(t.name) + "</option>").join("");
+}
+// Saves a change to the open topic, re-reading it first so nothing typed elsewhere is lost.
+function changeTopic(change, mod, id) {
+  mod = mod || MOD; id = id || TOPIC_SEL[mod];
+  const t = E.getTopic(store, mod, id);
+  const out = change(t);
+  E.saveTopic(store, mod, t);
+  return out;
+}
+function renderTopics(keepMsg) {
+  flushTopicNotes();
+  if (!MOD) return;
+  const m = modules.get(MOD), ts = E.moduleTopics(m), t = curTopic();
+  if (t) TOPIC_SEL[MOD] = t.id;
+  $("tp-intro").classList.toggle("hidden", ts.length > 0);
+  $("tp-from-subs").classList.toggle("hidden", !(m.subtopics || []).length || ts.length > 0);
+  if (!keepMsg) $("tp-msg").innerHTML = "";
+  $("tp-tabs").innerHTML = ts.map((x) => '<button role="tab" data-topic="' + esc(x.id) + '" aria-selected="' + (x.id === t.id) + '"' + (x.id === t.id ? ' class="active"' : "") + ">" +
+    esc(x.name) + ((x.concepts || []).length ? '<span class="count">' + x.concepts.length + "</span>" : "") + "</button>").join("");
+  $("tp-tabs").classList.toggle("hidden", !ts.length);
+  const showMove = ts.length > 0;
+  $("mv-notes-move").classList.toggle("hidden", !showMove);
+  if (showMove) $("mv-notes-topic").innerHTML = topicOptions();
+  if (!t) { $("tp-panel").innerHTML = ""; return; }
+  const i = ts.findIndex((x) => x.id === t.id), running = TT && TT.mod === MOD && TT.id === t.id;
+  $("tp-panel").innerHTML = '<div class="topic-head"><div><h3>' + esc(t.name) + "</h3>" + (t.description ? '<div class="muted">' + esc(t.description) + "</div>" : "") + "</div>" +
+    '<div class="btns"><button class="btn secondary" data-tp="left"' + (i === 0 ? " disabled" : "") + ' title="Move this tab left">◀</button>' +
+    '<button class="btn secondary" data-tp="right"' + (i === ts.length - 1 ? " disabled" : "") + ' title="Move this tab right">▶</button>' +
+    '<button class="btn secondary" data-tp="edit">Rename</button><button class="btn secondary" data-tp="delete">Delete</button></div></div>' +
+    '<div id="tp-edit" class="hidden"><div class="row"><div><label for="tp-edit-name">Topic name</label><input id="tp-edit-name" maxlength="80"></div>' +
+    '<div><label for="tp-edit-desc">What it covers</label><input id="tp-edit-desc" maxlength="300"></div></div>' +
+    '<div class="btns"><button class="btn" data-tp="edit-save">Save</button><button class="btn secondary" data-tp="edit-cancel">Cancel</button></div></div>' +
+    "<h3>Key concepts</h3>" +
+    '<div id="tt-bar"></div><div id="tp-concepts"></div>' +
+    '<div class="row" style="margin-top:8px"><div><input id="tp-concept-new" maxlength="100" placeholder="Add a key concept, e.g. Mechanical royalties"></div>' +
+    '<div style="flex:0 0 auto"><button class="btn secondary" data-tp="concept-add">Add concept</button></div></div>' +
+    '<div class="btns"><button class="btn secondary" data-tp="concepts-ai">' + ((t.concepts || []).length ? "Suggest more key concepts with AI" : "Suggest key concepts with AI") + "</button></div>" +
+    '<div id="tp-concept-msg"></div>' +
+    '<h3>Notes for this topic <span class="saved-at" id="tp-notes-saved">' + (t.notes ? "saved" : "") + "</span></h3>" +
+    '<div class="btns" style="margin-top:0"><button class="btn secondary listen' + (Speech.supported ? "" : " hidden") + '" data-tp="notes-listen">▶ Listen to these notes</button></div>' +
+    '<textarea id="tp-notes" style="min-height:200px" placeholder="Your notes for this topic. Lessons you save from the key concepts above are added here. Saves automatically.">' + esc(t.notes || "") + "</textarea>";
+  renderTopicConcepts(t);
+  if (running) renderTopicTeachAll();
+}
+function renderTopicConcepts(t) {
+  const el = $("tp-concepts"), lessons = t.lessons || {}, others = topicOptions(t.id, "Move to...");
+  el.innerHTML = (t.concepts || []).length ? t.concepts.map((c, i) => '<div class="concept" data-i="' + i + '"><div class="list-item"><div><b>' + esc(c.name) + "</b>" +
+    '<span class="pill ta-state hidden"></span>' + (c.why ? '<div class="muted">' + esc(c.why) + "</div>" : "") + "</div>" +
+    '<div class="concept-tools">' + ext(E.youtubeSearchUrl(c.name + " explained"), "▶ Videos", "btn secondary") +
+    '<button class="btn secondary" data-act="toggle">' + ((lessons[c.name] || []).length ? "Show my lesson" : "Teach me") + "</button>" +
+    (E.moduleTopics(modules.get(MOD)).length > 1 ? '<select data-act="moveto" aria-label="Move ' + esc(c.name) + ' to another topic">' + others + "</select>" : "") +
+    '<button class="btn secondary" data-act="remove" title="Remove this concept" aria-label="Remove ' + esc(c.name) + '">✕</button></div></div>' +
+    '<div class="lesson hidden"></div></div>').join("")
+    : '<p class="muted">No key concepts yet. Add your own below, or let the AI suggest some from the topic and its notes.</p>';
+  renderTopicTeachAll();
+  if (TT && TT.mod === MOD && TT.id === t.id) Object.entries(TT.states).forEach(([name, st]) => showTopicConceptState(name, st));
+}
+function topicBox(i) { return $("tp-concepts").querySelector('.concept[data-i="' + i + '"]'); }
+function topicBoxByName(t, name) { const i = (t.concepts || []).findIndex((c) => c.name === name); return i < 0 ? null : topicBox(i); }
+function showTopicConceptState(name, st) {
+  const t = curTopic(), box = t && topicBoxByName(t, name);
+  if (!box) return;
+  const pill = box.querySelector(".ta-state");
+  pill.className = "pill ta-state " + st + (TA_LABELS[st] ? "" : " hidden");
+  pill.textContent = TA_LABELS[st] || "";
+}
+function renderTopicLesson(i) {
+  const t = curTopic(), box = topicBox(i), c = t.concepts[i], msgs = (t.lessons || {})[c.name] || [];
+  const saved = E.lessonSaved(t, c.name), partly = ((t.saved_lessons || {})[c.name] || 0) > 0;
+  const lesson = box.querySelector(".lesson");
+  lesson.classList.remove("hidden");
+  lesson.innerHTML = '<div class="chat lesson-body">' + lessonHtml(msgs) + "</div>" +
+    '<div class="row"><div><input class="follow" placeholder="Ask a follow-up question..."></div>' +
+    '<div style="flex:0 0 auto"><button class="btn secondary" data-act="ask">Ask</button></div></div>' +
+    '<div class="btns"><button class="btn" data-act="save"' + (saved ? " disabled" : "") + ">" +
+    (saved ? "✓ Saved in this topic's notes" : partly ? "Add the new part to this topic's notes" : "Save to this topic's notes") + "</button>" +
+    '<button class="btn secondary" data-act="listen">▶ Listen</button>' +
+    '<button class="btn secondary" data-act="again">Teach me again</button></div><div class="lesson-msg"></div>';
+  box.querySelector('[data-act="toggle"]').textContent = "Hide lesson";
+  renderTopicTeachAll();
+}
+async function teachTopic(i) {
+  if (needAI()) return;
+  const mod = MOD, t = curTopic(), id = t.id, c = t.concepts[i], box = topicBox(i), lesson = box.querySelector(".lesson");
+  const here = () => MOD === mod && TOPIC_SEL[mod] === id && topicBox(i);
+  lesson.classList.remove("hidden");
+  box.querySelector('[data-act="toggle"]').textContent = "Hide lesson";
+  lesson.innerHTML = '<div class="chat lesson-body"><p class="thinking">Your teacher is planning a step-by-step lesson</p></div>';
+  const keep = (msg) => changeTopic((x) => { x.lessons = x.lessons || {}; x.lessons[c.name] = [msg]; x.saved_lessons = x.saved_lessons || {}; x.saved_lessons[c.name] = 0; }, mod, id);
+  const subject = E.topicSubject(modules.get(mod), t);
+  try {
+    keep(await E.lessonSteps(llm(), subject, c));
+    onRetry(0);
+    if (here()) renderTopicLesson(i);
+    return;
+  } catch (e) { console.warn("interactive lesson failed, teaching in one go", e); }
+  lesson.innerHTML = '<div class="chat lesson-body"></div>';
+  const text = await streamTo(() => llm().stream(E.prompts.learn(subject, c), {temperature: 0.6, maxTokens: 600}), lesson.querySelector(".lesson-body"), true);
+  if (text) { keep({role: "assistant", content: text}); if (here()) renderTopicLesson(i); }
+}
+async function askTopicFollowup(i) {
+  const box = topicBox(i), input = box.querySelector(".follow"), q = input ? input.value.trim() : "";
+  if (!q || needAI()) return;
+  input.value = "";
+  const mod = MOD, t = curTopic(), id = t.id, c = t.concepts[i], out = box.querySelector(".lesson-body");
+  const history = ((t.lessons || {})[c.name] || []).slice();
+  out.insertAdjacentHTML("beforeend", '<div class="me">' + esc(q) + "</div>");
+  box.querySelectorAll("button").forEach((b) => busy(b, true));
+  const text = await streamTo(() => llm().stream(E.prompts.followup(E.topicSubject(modules.get(mod), t), c, history, q), {temperature: 0.6, maxTokens: 450}), out, true);
+  if (text) changeTopic((x) => { x.lessons = x.lessons || {}; x.lessons[c.name] = history.concat([{role: "user", content: q}, {role: "assistant", content: text}]); }, mod, id);
+  box.querySelectorAll("button").forEach((b) => busy(b, false));
+  if (text && MOD === mod && TOPIC_SEL[mod] === id) renderTopicLesson(i);
+}
+function topicNotesChanged(t, msgEl, text) {
+  $("tp-notes").value = t.notes || "";
+  $("tp-notes-saved").textContent = "saved";
+  msgEl.innerHTML = '<div class="note good">' + esc(text) + ' <button class="btn secondary" data-go-tnotes="1">Go to the notes</button></div>';
+  msgEl.querySelector("[data-go-tnotes]").onclick = () => $("tp-notes").scrollIntoView({behavior: "smooth", block: "center"});
+}
+function renderTopicTeachAll() {
+  const bar = $("tt-bar"), t = curTopic();
+  if (!bar || !t) return;
+  if (!(t.concepts || []).length) { bar.innerHTML = ""; return; }
+  const st = E.teachAllStatus(t), mine = TT && TT.mod === MOD && TT.id === t.id, other = (TT && !mine) || TA;
+  const anyLesson = Object.values(t.lessons || {}).some((m) => (m || []).length), saved = E.allLessonsSaved(t);
+  const label = !st.left.length ? "✓ Every concept has a lesson" : st.taught ? "Teach the other " + plural(st.left.length, "concept") : "Teach all " + plural(st.total, "concept");
+  bar.innerHTML = '<div class="btns" style="margin-top:0">' +
+    (mine ? '<button class="btn secondary" data-tp="tt-cancel"' + (TT.cancel ? " disabled" : "") + ">" + (TT.cancel ? "Stopping after this concept..." : "Stop after this concept") + "</button>"
+      : '<button class="btn" data-tp="tt-go"' + (other || !st.left.length ? " disabled" : "") + (other ? ' title="Teach all is already running somewhere else"' : "") + ">" + label + "</button>") +
+    (anyLesson ? '<button class="btn secondary" data-tp="tt-save"' + (saved ? " disabled" : "") + ">" + (saved ? "✓ All lessons are in this topic's notes" : "Save all lessons to this topic's notes") + "</button>" : "") +
+    (anyLesson && Speech.supported ? '<button class="btn secondary listen" data-tp="tt-listen">▶ Listen to all lessons</button>' : "") + "</div>" +
+    (mine ? '<progress value="' + TT.done + '" max="' + TT.total + '"></progress><p class="muted">' + esc(TT.current ? "Teaching " + (TT.done + 1) + " of " + TT.total + ": " + TT.current + "..." : TT.done + " of " + TT.total + " done...") + "</p>" : "") +
+    '<div id="tt-msg">' + (TT_MSG && TT_MSG.id === t.id ? TT_MSG.html : "") + "</div>";
+}
+let TT_MSG = null;
+async function runTopicTeachAll() {
+  if (needAI() || TT || TA) return;
+  const mod = MOD, t = curTopic(), id = t.id, concepts = (t.concepts || []).slice();
+  const slow = !!(E.PROVIDERS[SETTINGS.provider] || {}).slow;
+  TT = {mod, id, cancel: false, current: "", states: {}, done: 0, total: E.teachAllStatus(t).left.length};
+  TT_MSG = null;
+  const here = () => MOD === mod && TOPIC_SEL[mod] === id && $("tt-bar");
+  renderTopicTeachAll();
+  const res = await E.teachAll(concepts, {
+    gap: slow ? 30 : 1,
+    isTaught: (c) => ((E.getTopic(store, mod, id).lessons || {})[c.name] || []).length > 0,
+    cancelled: () => TT.cancel,
+    teach: async (c) => {
+      const msg = await E.teachOne(llm(), E.topicSubject(modules.get(mod), E.getTopic(store, mod, id)), c);
+      changeTopic((x) => { x.lessons = x.lessons || {}; x.lessons[c.name] = [msg]; x.saved_lessons = x.saved_lessons || {}; x.saved_lessons[c.name] = 0; }, mod, id);
+    },
+    onStatus: (i, state) => {
+      const name = concepts[i].name;
+      if (state === "skipped") return;
+      TT.states[name] = state;
+      if (state === "teaching") TT.current = name;
+      if (state === "done" || state === "failed") { TT.done++; TT.current = ""; }
+      if (!here()) return;
+      showTopicConceptState(name, state);
+      if (state === "done") {
+        const box = topicBoxByName(curTopic(), name);
+        if (box) { if (box.querySelector(".lesson").classList.contains("hidden")) box.querySelector('[data-act="toggle"]').textContent = "Show my lesson"; else renderTopicLesson(+box.dataset.i); }
+      }
+      renderTopicTeachAll();
+    }});
+  onRetry(0);
+  TT = null;
+  const bits = [];
+  if (res.taught.length) bits.push("Taught " + plural(res.taught.length, "concept") + ". Open each one to work through its steps.");
+  if (res.failed.length) bits.push("Couldn't teach " + res.failed.map((f) => f.name).join(", ") + (res.stopped ? ": " + res.stopped : ". Press the button again to try again."));
+  if (res.cancelled) bits.push("Stopped. Press the button again to carry on with the rest.");
+  if (!bits.length) bits.push("Every concept already had a lesson.");
+  TT_MSG = {id, html: '<div class="note ' + (res.failed.length ? (res.taught.length ? "warn" : "bad") : "good") + '">' + esc(bits.join(" ")) + "</div>"};
+  if (here()) renderTopicTeachAll();
+}
+$("tp-tabs").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-topic]");
+  if (!b) return;
+  TOPIC_SEL[MOD] = b.dataset.topic;
+  renderTopics();
+});
+$("tp-new").onclick = () => { $("tp-form").classList.remove("hidden"); $("tp-msg").innerHTML = ""; $("tp-name").focus(); };
+$("tp-cancel").onclick = () => $("tp-form").classList.add("hidden");
+$("tp-add").onclick = () => {
+  try {
+    const t = E.addTopic(store, MOD, {name: $("tp-name").value, description: $("tp-desc").value});
+    $("tp-name").value = ""; $("tp-desc").value = "";
+    $("tp-form").classList.add("hidden");
+    TOPIC_SEL[MOD] = t.id;
+    renderTopics();
+  } catch (e) { note($("tp-msg"), "bad", e.message); }
+};
+$("tp-name").addEventListener("keydown", (e) => { if (e.key === "Enter") $("tp-add").click(); });
+$("tp-from-subs").onclick = () => {
+  const added = E.addTopics(store, MOD, modules.get(MOD).subtopics || []);
+  if (added.length) TOPIC_SEL[MOD] = added[0].id;
+  renderTopics(true);
+  note($("tp-msg"), "good", "Made " + plural(added.length, "topic") + " from this module's subtopics. Rename, reorder or delete any of them.");
+};
+$("tp-suggest").onclick = async () => {
+  if (needAI()) return;
+  const btn = $("tp-suggest"), mod = MOD, msg = $("tp-msg");
+  busy(btn, true);
+  msg.innerHTML = '<p class="thinking">Reading this module\'s notes, classes and assignments</p>';
+  try {
+    const sugg = await E.suggestTopics(llm(), store, mod);
+    if (MOD !== mod) return;
+    if (!sugg.length) { note(msg, "warn", "The AI only suggested topics you already have."); return; }
+    msg.innerHTML = '<div class="note good">Tick the topics you want, then click Add. You can rename them afterwards.</div><div class="topic-picks">' +
+      sugg.map((t, i) => '<label><input type="checkbox" checked data-i="' + i + '"><span><b>' + esc(t.name) + "</b>" + (t.description ? '<br><span class="muted">' + esc(t.description) + "</span>" : "") + "</span></label>").join("") +
+      '</div><div class="btns"><button class="btn" id="tp-picks-add">Add the ticked topics</button><button class="btn secondary" id="tp-picks-cancel">Cancel</button></div>';
+    $("tp-picks-cancel").onclick = () => { msg.innerHTML = ""; };
+    $("tp-picks-add").onclick = () => {
+      const picked = Array.from(msg.querySelectorAll("input[type=checkbox]:checked")).map((x) => sugg[+x.dataset.i]);
+      try {
+        const added = E.addTopics(store, mod, picked);
+        if (added.length) TOPIC_SEL[mod] = added[0].id;
+        renderTopics(true);
+        note(msg, "good", "Added " + plural(added.length, "topic") + ".");
+      } catch (e) { note(msg, "bad", e.message); }
+    };
+  } catch (e) { note(msg, "bad", e.message); }
+  finally { onRetry(0); busy(btn, false); }
+};
+$("tp-panel").addEventListener("change", (e) => {
+  if (e.target.dataset.act !== "moveto" || !e.target.value) return;
+  const t = curTopic(), c = t.concepts[+e.target.closest(".concept").dataset.i], to = e.target.value;
+  try {
+    E.moveTopicConcept(store, MOD, t.id, to, c.name);
+    renderTopics();
+    const dest = E.getTopic(store, MOD, to);
+    note($("tp-concept-msg"), "good", 'Moved "' + c.name + '" (and its lesson) to ' + dest.name + ".");
+  } catch (err) { e.target.value = ""; note($("tp-concept-msg"), "bad", err.message); }
+});
+$("tp-panel").addEventListener("keydown", (e) => {
+  if (e.key !== "Enter") return;
+  if (e.target.classList.contains("follow")) askTopicFollowup(+e.target.closest(".concept").dataset.i);
+  if (e.target.id === "tp-concept-new") $("tp-panel").querySelector('[data-tp="concept-add"]').click();
+});
+$("tp-panel").addEventListener("click", safe(async (e) => {
+  const tb = e.target.closest("[data-tp]");
+  const t = curTopic();
+  if (!t) return;
+  if (tb) {
+    const act = tb.dataset.tp;
+    if (act === "left" || act === "right") { E.moveTopic(store, MOD, t.id, act === "left" ? -1 : 1); renderTopics(); }
+    else if (act === "edit") { $("tp-edit").classList.remove("hidden"); $("tp-edit-name").value = t.name; $("tp-edit-desc").value = t.description || ""; $("tp-edit-name").focus(); }
+    else if (act === "edit-cancel") $("tp-edit").classList.add("hidden");
+    else if (act === "edit-save") {
+      try { E.updateTopic(store, MOD, t.id, {name: $("tp-edit-name").value, description: $("tp-edit-desc").value}); renderTopics(); }
+      catch (err) { note($("tp-concept-msg"), "bad", err.message); }
+    } else if (act === "delete") {
+      if (TT && TT.mod === MOD && TT.id === t.id) { note($("tp-concept-msg"), "warn", "Stop Teach all on this topic first."); return; }
+      const n = (t.concepts || []).length, hasNotes = !!(t.notes || "").trim();
+      if (!confirm('Delete the topic "' + t.name + '"' + (n || hasNotes ? " with " + [n ? plural(n, "key concept") + " and their lessons" : "", hasNotes ? "its notes" : ""].filter(Boolean).join(" and ") : "") +
+        "? This can't be undone. (Download this folder first if you want a copy.)")) return;
+      flushTopicNotes();
+      E.removeTopic(store, MOD, t.id);
+      delete TOPIC_SEL[MOD];
+      renderTopics();
+    } else if (act === "concept-add") {
+      const v = $("tp-concept-new").value;
+      if (!v.trim()) return;
+      const n = changeTopic((x) => E.addTopicConcepts(x, [v]));
+      if (!n) { note($("tp-concept-msg"), "warn", (t.concepts || []).length >= E.MAX_TOPIC_CONCEPTS ? "A topic can have up to " + E.MAX_TOPIC_CONCEPTS + " key concepts." : "This topic already has that concept."); return; }
+      renderTopics();
+      $("tp-concept-new").focus();
+    } else if (act === "concepts-ai") {
+      if (needAI()) return;
+      flushTopicNotes();
+      const mod = MOD, id = t.id;
+      busy(tb, true);
+      $("tp-concept-msg").innerHTML = '<p class="thinking">Working out the key concepts</p>';
+      try {
+        const cs = await E.suggestTopicConcepts(llm(), modules.get(mod), E.getTopic(store, mod, id));
+        const n = changeTopic((x) => E.addTopicConcepts(x, cs), mod, id);
+        if (MOD === mod && TOPIC_SEL[mod] === id) { renderTopics(); note($("tp-concept-msg"), n ? "good" : "warn", n ? "Added " + plural(n, "key concept") + ". Click Teach me on any of them, or Teach all." : "No new concepts: this topic already has the ones suggested."); }
+      } catch (err) { if ($("tp-concept-msg")) note($("tp-concept-msg"), "bad", err.message); busy(tb, false); }
+      onRetry(0);
+    } else if (act === "notes-listen") {
+      flushTopicNotes();
+      Speech.play(t.name + ": notes", E.getTopic(store, MOD, t.id).notes || "There are no notes for this topic yet.");
+    } else if (act === "tt-go") runTopicTeachAll();
+    else if (act === "tt-cancel") { if (TT) { TT.cancel = true; renderTopicTeachAll(); } }
+    else if (act === "tt-save") {
+      flushTopicNotes();
+      const added = changeTopic((x) => E.allLessonsToNotes(x));
+      const fresh = E.getTopic(store, MOD, t.id);
+      renderTopicConcepts(fresh);
+      topicNotesChanged(fresh, $("tt-msg"), added.length ? "Added " + plural(added.length, "lesson") + " to this topic's notes." : "All your lessons were already in this topic's notes.");
+    } else if (act === "tt-listen") Speech.play(t.name + ": all lessons", E.allLessonsListenText(t));
+    return;
+  }
+  const btn = e.target.closest("[data-act]"), box = e.target.closest(".concept");
+  if (!btn || !box || btn.tagName === "SELECT") return;
+  const i = +box.dataset.i, c = t.concepts[i], lesson = box.querySelector(".lesson"), act = btn.dataset.act;
+  const has = ((t.lessons || {})[c.name] || []).length > 0;
+  if (act === "toggle") {
+    if (!lesson.classList.contains("hidden")) { lesson.classList.add("hidden"); btn.textContent = has ? "Show my lesson" : "Teach me"; return; }
+    if (has) renderTopicLesson(i);
+    else if (TT && TT.mod === MOD && TT.id === t.id && TT.current === c.name) {
+      lesson.classList.remove("hidden"); btn.textContent = "Hide lesson";
+      lesson.innerHTML = '<p class="thinking">Teach all is teaching this one now. It will appear here when it\'s ready</p>';
+    } else teachTopic(i);
+  } else if (act === "remove") {
+    const saved = E.lessonSaved(t, c.name) || !has;
+    if (!confirm('Remove "' + c.name + '" from this topic?' + (saved ? "" : " Its lesson isn't in this topic's notes yet and will be lost."))) return;
+    changeTopic((x) => E.takeTopicConcept(x, c.name));
+    renderTopics();
+  } else if (act === "again") {
+    if (!E.lessonSaved(t, c.name) && !confirm("Teach this again from scratch? The current lesson isn't in this topic's notes yet, so it will be replaced. (Click Cancel, then Save to this topic's notes, to keep it.)")) return;
+    teachTopic(i);
+  } else if (act === "save") {
+    flushTopicNotes();
+    const added = changeTopic((x) => E.lessonToNotes(x, c.name));
+    renderTopicLesson(i);
+    topicNotesChanged(E.getTopic(store, MOD, t.id), box.querySelector(".lesson-msg"), added ? "Saved to this topic's notes." : "Already in this topic's notes.");
+  } else if (act === "listen") {
+    const msgs = (t.lessons || {})[c.name] || [];
+    Speech.play(c.name, ["# " + c.name].concat(msgs.map((m) => m.role === "user" ? "You asked: " + m.content : m.steps ? E.lessonListenText(m) : m.content)).join("\n\n"));
+  } else if (act === "pick" || act === "skip" || act === "next") {
+    const mi = +btn.dataset.m, si = +btn.dataset.s, ch = act === "skip" ? -1 : +btn.dataset.c;
+    changeTopic((x) => {
+      const m = x.lessons[c.name][mi];
+      if (act === "next") m.shown = Math.min((m.shown || 1) + 1, m.steps.length);
+      else { m.answers = m.answers || {}; if (m.answers[si] == null) m.answers[si] = ch; }
+    });
+    renderTopicLesson(i);
+    if (act === "next") { const steps = box.querySelectorAll(".step"); if (steps.length) steps[steps.length - 1].scrollIntoView({behavior: "smooth", block: "start"}); }
+    else { const nb = box.querySelector('[data-act="next"]'); if (nb) nb.focus(); }
+  } else if (act === "ask") askTopicFollowup(i);
+}));
+// A topic's notes, autosaved like the module's own notes.
+const flushTopicNotes = (() => {
+  let timer = null, where = null;
+  const flush = () => {
+    if (timer === null) return;
+    clearTimeout(timer); timer = null;
+    const el = $("tp-notes"), lbl = $("tp-notes-saved");
+    try {
+      if (where && el) E.updateTopic(store, where.mod, where.id, {notes: el.value});
+      if (lbl) lbl.textContent = "saved " + new Date().toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
+    } catch (e) { if (lbl) lbl.textContent = e.message; }
+  };
+  $("tp-panel").addEventListener("input", (e) => {
+    if (e.target.id !== "tp-notes") return;
+    where = {mod: MOD, id: TOPIC_SEL[MOD]};
+    $("tp-notes-saved").textContent = "saving...";
+    clearTimeout(timer);
+    timer = setTimeout(flush, 700);
+  });
+  $("tp-panel").addEventListener("focusout", (e) => { if (e.target.id === "tp-notes") flush(); });
+  window.addEventListener("pagehide", flush);
+  return flush;
+})();
+// Moves the text selected in "My notes for this module" into a topic's notes.
+$("mv-notes-move-go").onclick = () => {
+  const ta = $("mv-notes"), id = $("mv-notes-topic").value, msg = $("mv-notes-msg");
+  if (!id) return;
+  if (ta.selectionStart === ta.selectionEnd) { note(msg, "warn", "First select (highlight) the part of your notes you want to move, then click Move to topic."); return; }
+  flushModNotes();
+  try {
+    if (modules.get(MOD).my_notes !== ta.value) modules.update(MOD, {my_notes: ta.value});
+    ta.value = E.moveNotesToTopic(store, MOD, id, ta.selectionStart, ta.selectionEnd);
+    $("mv-notes-saved").textContent = "saved";
+    TOPIC_SEL[MOD] = id;
+    renderTopics();
+    note(msg, "good", "Moved to the notes of " + E.getTopic(store, MOD, id).name + ".");
+  } catch (e) { note(msg, "bad", e.message); }
+};
+
 // ------------------------------------------------------------ assignments ---
 $("assign-list").addEventListener("click", (e) => { if (e.target.dataset.open) openAssignment(e.target.dataset.open); });
 $("assign-new").onclick = () => { $("assign-form").classList.remove("hidden"); $("af-msg").innerHTML = ""; $("af-title").focus(); };
@@ -511,6 +902,7 @@ function saveAssign(change) {
 }
 function openAssignment(id) {
   flushModNotes();
+  flushTopicNotes();
   ASSIGN = assignments.get(id);
   MOD = ASSIGN.module;
   $("mod-list-view").classList.add("hidden");
@@ -637,7 +1029,9 @@ function renderLesson(i) {
     '<div class="btns"><button class="btn" data-act="save"' + (saved ? " disabled" : "") + ">" +
     (saved ? "✓ Saved in my notes" : partly ? "Add the new part to my notes" : "Save to my notes") + "</button>" +
     '<button class="btn secondary" data-act="listen">▶ Listen</button>' +
-    '<button class="btn secondary" data-act="again">Teach me again</button></div><div class="lesson-msg"></div>';
+    '<button class="btn secondary" data-act="again">Teach me again</button>' +
+    (modules.has(ASSIGN.module) && E.moduleTopics(modules.get(ASSIGN.module)).length ? '<button class="btn secondary" data-act="totopic">Add to a module topic</button>' : "") +
+    '</div><div class="lesson-msg"></div>';
   box.querySelector('[data-act="toggle"]').textContent = "Hide lesson";
   renderTeachAll();
 }
@@ -680,6 +1074,18 @@ $("ad-concepts").addEventListener("click", async (e) => {
     renderLesson(i);
   } else if (act === "ask") {
     askFollowup(i);
+  } else if (act === "totopic") {
+    // Copies this concept and its lesson into one of the module's topics.
+    const msg = box.querySelector(".lesson-msg"), ts = E.moduleTopics(modules.get(ASSIGN.module));
+    msg.innerHTML = '<div class="row" style="align-items:flex-end"><div><label>Copy "' + esc(c.name) + '" and its lesson into the topic</label><select data-totopic="1">' +
+      ts.map((t) => '<option value="' + esc(t.id) + '">' + esc(t.name) + "</option>").join("") + '</select></div>' +
+      '<div style="flex:0 0 auto"><button class="btn" data-act="totopic-go">Copy</button></div></div>';
+  } else if (act === "totopic-go") {
+    const msg = box.querySelector(".lesson-msg"), id = msg.querySelector("[data-totopic]").value;
+    try {
+      const t = E.copyConceptToTopic(store, ASSIGN.id, id, c.name);
+      note(msg, "good", 'Copied to the topic "' + t.name + '" in ' + modules.get(ASSIGN.module).name + ". It stays here too.");
+    } catch (err) { note(msg, "bad", err.message); }
   }
 });
 $("ad-concepts").addEventListener("keydown", (e) => {
@@ -1063,7 +1469,8 @@ function openClass(id, message) {
     (d.source ? '<p class="muted" style="margin:4px 0 0"><a href="' + esc(d.source) + '" target="_blank" rel="noopener noreferrer">Open the slides ↗</a></p>' : "") +
     (message ? '<div class="note good">' + esc(message) + "</div>" : "") +
     '<div class="btns"><button class="btn" id="sl-make">' + (hasNotes ? "Make the notes again" : "Make notes from these slides") + "</button>" +
-    '<button class="btn secondary listen" id="sl-listen"' + (hasNotes ? "" : " disabled") + ">▶ Listen to these notes</button></div>" +
+    '<button class="btn secondary listen" id="sl-listen"' + (hasNotes ? "" : " disabled") + ">▶ Listen to these notes</button>" +
+    (hasNotes && E.moduleTopics(modules.get(MOD)).length ? '<button class="btn secondary" id="sl-totopic">Add these notes to a topic</button>' : "") + "</div>" +
     '<div id="sl-make-msg"></div>' +
     '<div id="sl-notes-box"' + (hasNotes ? "" : ' class="hidden"') + '><label for="sl-notes">Notes for this class (you can edit them; they save automatically)</label>' +
     '<textarea id="sl-notes" style="min-height:320px">' + esc(d.notes || "") + "</textarea></div>" +
@@ -1113,6 +1520,19 @@ $("sl-editor").addEventListener("click", safe(async (e) => {
     $("sl-slides").open = true;
   } else if (t.id === "sl-close") {
     closeClass();
+  } else if (t.id === "sl-totopic") {
+    flushClass();
+    $("sl-make-msg").innerHTML = '<div class="row" style="align-items:flex-end"><div><label for="sl-topic">Copy this class\'s notes to the end of the topic</label><select id="sl-topic">' +
+      E.moduleTopics(modules.get(MOD)).map((x) => '<option value="' + esc(x.id) + '">' + esc(x.name) + "</option>").join("") + "</select></div>" +
+      '<div style="flex:0 0 auto"><button class="btn" id="sl-topic-go">Copy</button></div></div>';
+  } else if (t.id === "sl-topic-go") {
+    const id = $("sl-topic").value;
+    try {
+      const notes = (SLDECK.notes || "").trim();
+      const tp = E.addToTopicNotes(store, MOD, id, /^## /.test(notes) ? notes : "## Class: " + SLDECK.title + "\n\n" + notes);
+      renderTopics();
+      note($("sl-make-msg"), "good", 'Copied into the notes of the topic "' + tp.name + '". The class keeps its own copy too.');
+    } catch (err) { note($("sl-make-msg"), "bad", err.message); }
   } else if (t.id === "sl-listen") {
     flushClass();
     Speech.play("Class notes: " + SLDECK.title, SLDECK.notes || "");

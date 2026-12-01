@@ -978,3 +978,131 @@ test("allLessonsToNotes saves every lesson in concept order, once", () => {
   assert.deepEqual(E.allLessonsToNotes(a), []);  // pressing again adds nothing
   assert.match(E.allLessonsListenText(a), /# One[\s\S]*# Two[\s\S]*# Three/);
 });
+
+test("topics divide a module into tabs that can be added, renamed, reordered and deleted", () => {
+  const store = new E.Store(E.memoryBackend());
+  const mods = new E.Modules(store), key = "music-business";
+  assert.deepEqual(E.moduleTopics(mods.get(key)), []);  // modules saved before topics have none and still work
+  const a = E.addTopic(store, key, {name: "Copyright", description: "Who owns what"});
+  const added = E.addTopics(store, key, ["Royalties", "copyright", {name: "Marketing"}]);
+  assert.deepEqual(added.map((t) => t.name), ["Royalties", "Marketing"]);  // "copyright" is already there
+  assert.throws(() => E.addTopic(store, key, {name: "ROYALTIES"}), /already has a topic/);
+  assert.throws(() => E.addTopic(store, key, {name: "  "}), /name/);
+  assert.equal(E.moveTopic(store, key, added[1].id, -1), 1);
+  assert.deepEqual(E.moduleTopics(mods.get(key)).map((t) => t.name), ["Copyright", "Marketing", "Royalties"]);
+  assert.equal(E.moveTopic(store, key, a.id, -1), 0);  // already first: stays put
+  E.updateTopic(store, key, a.id, {name: "Copyright basics", notes: "My notes"});
+  assert.throws(() => E.updateTopic(store, key, a.id, {name: "marketing"}), /already has a topic/);
+  // Other module edits keep the topics.
+  mods.update(key, {my_notes: "hi", subtopics: ["x"]});
+  assert.equal(E.getTopic(store, key, a.id).notes, "My notes");
+  E.removeTopic(store, key, added[0].id);
+  assert.deepEqual(E.moduleTopics(mods.get(key)).map((t) => t.name), ["Copyright basics", "Marketing"]);
+  assert.throws(() => E.getTopic(store, key, added[0].id), /no longer exists/);
+});
+
+test("a topic has its own key concepts and lessons, which can move between topics", () => {
+  const store = new E.Store(E.memoryBackend()), key = "composition";
+  const [t1, t2] = E.addTopics(store, key, ["Melody", "Harmony"]);
+  const t = E.getTopic(store, key, t1.id);
+  assert.equal(E.addTopicConcepts(t, ["Motifs", {name: "Contour", why: "shape"}, "motifs"]), 2);
+  t.lessons = {Motifs: [{role: "assistant", content: "A motif is a short idea."}]};
+  t.saved_lessons = {Motifs: 0};
+  assert.equal(E.lessonToNotes(t, "Motifs"), 1);  // the assignment lesson helpers work on topics
+  assert.match(t.notes, /## Lesson: Motifs\n\nA motif is a short idea\./);
+  assert.equal(E.teachAllStatus(t).left.map((c) => c.name).join(), "Contour");
+  E.saveTopic(store, key, t);
+  E.moveTopicConcept(store, key, t1.id, t2.id, "Motifs");
+  const a = E.getTopic(store, key, t1.id), b = E.getTopic(store, key, t2.id);
+  assert.deepEqual(a.concepts.map((c) => c.name), ["Contour"]);
+  assert.equal(a.lessons.Motifs, undefined);
+  assert.equal(b.lessons.Motifs[0].content, "A motif is a short idea.");
+  assert.ok(E.lessonSaved(b, "Motifs"));
+  // Moving into a topic that already has it changes nothing.
+  const b2 = E.getTopic(store, key, t2.id); E.addTopicConcepts(b2, ["Contour"]); E.saveTopic(store, key, b2);
+  assert.throws(() => E.moveTopicConcept(store, key, t1.id, t2.id, "Contour"), /already has the concept/);
+  assert.deepEqual(E.getTopic(store, key, t1.id).concepts.map((c) => c.name), ["Contour"]);
+  const taken = E.takeTopicConcept(b2, "Contour");
+  assert.equal(taken.concept.name, "Contour");
+});
+
+test("notes and assignment concepts can be moved into a topic", () => {
+  const store = new E.Store(E.memoryBackend()), key = "midi", mods = new E.Modules(store);
+  const [t] = E.addTopics(store, key, ["Messages"]);
+  mods.update(key, {my_notes: "Intro.\n\nNote On starts a note.\n\nOther stuff."});
+  const notes = mods.get(key).my_notes, s = notes.indexOf("Note On"), e = notes.indexOf("Other");
+  const left = E.moveNotesToTopic(store, key, t.id, s, e);
+  assert.equal(left, "Intro.\n\nOther stuff.");
+  assert.equal(mods.get(key).my_notes, left);
+  assert.equal(E.getTopic(store, key, t.id).notes, "Note On starts a note.\n");
+  assert.throws(() => E.moveNotesToTopic(store, key, t.id, 3, 3), /Select/);
+  E.addToTopicNotes(store, key, t.id, "Class notes here", "Class: Week 1");
+  assert.match(E.getTopic(store, key, t.id).notes, /a note\.\n\n## Class: Week 1\n\nClass notes here\n$/);
+  const asg = new E.Assignments(store);
+  const a = asg.add({title: "MIDI report", brief: "Explain MIDI messages.", module: key});
+  a.concepts = [{name: "Note On", why: "starts notes"}];
+  a.lessons = {"Note On": [{role: "assistant", content: "Lesson text"}]};
+  asg.save(a);
+  E.copyConceptToTopic(store, a.id, t.id, "Note On");
+  const tp = E.getTopic(store, key, t.id);
+  assert.equal(tp.concepts[0].why, "starts notes");
+  assert.equal(tp.lessons["Note On"][0].content, "Lesson text");
+  assert.equal(asg.get(a.id).concepts.length, 1);  // copied, not moved
+  assert.throws(() => E.copyConceptToTopic(store, a.id, t.id, "Note On"), /already has/);
+});
+
+test("topics are in the module's folder download and survive a backup, and old backups keep them", () => {
+  const store = new E.Store(E.memoryBackend()), key = "live";
+  const [t] = E.addTopics(store, key, [{name: "Feedback", description: "Stopping howl"}]);
+  const tp = E.getTopic(store, key, t.id);
+  E.addTopicConcepts(tp, [{name: "Ringing out", why: "find the frequencies"}]);
+  tp.lessons = {"Ringing out": [{role: "assistant", content: "Turn up slowly.", steps: [], recap: ""}]};
+  tp.notes = "Watch the monitors.";
+  E.saveTopic(store, key, tp);
+  const f = E.moduleFiles(store, key).find((x) => /\/Topics\/01 Feedback\.txt$/.test(x.path));
+  assert.ok(f, "topic file in the module folder");
+  assert.match(f.text, /^# Feedback\n\nStopping howl\n\n## Key concepts\n\n- Ringing out: find the frequencies\n\n## My notes\n\nWatch the monitors\.[\s\S]*Lessons not yet in my notes[\s\S]*Turn up slowly\./);
+  assert.match(E.moduleText(new E.Modules(store).get(key)), /## Topics\n\n- Feedback: Stopping howl/);
+  const backup = JSON.parse(JSON.stringify(E.exportBackup(store)));
+  const store2 = new E.Store(E.memoryBackend());
+  E.importBackup(store2, backup);
+  const back = E.getTopic(store2, key, t.id);
+  assert.equal(back.notes, "Watch the monitors.");
+  assert.equal(back.lessons["Ringing out"][0].content, "Turn up slowly.");
+  // A backup made before topics existed doesn't wipe the topics in this browser.
+  delete backup.modules[key].topics;
+  E.importBackup(store2, backup);
+  assert.equal(E.moduleTopics(new E.Modules(store2).get(key)).length, 1);
+  // Junk in a backup is cleaned up.
+  backup.modules[key].topics = [{name: "A"}, {name: "a"}, null, {nope: 1}, {name: "B", concepts: [{name: "C"}, 5], lessons: {C: [{role: "x"}, {role: "user", content: "q"}]}}];
+  E.importBackup(store2, backup);
+  const ts = E.moduleTopics(new E.Modules(store2).get(key));
+  assert.deepEqual(ts.map((x) => x.name), ["A", "B"]);
+  assert.deepEqual(ts[1].lessons.C, [{role: "user", content: "q"}]);
+});
+
+test("the AI suggests topics and key concepts, and teaches a topic's concept", async () => {
+  const store = new E.Store(E.memoryBackend()), key = "music-business";
+  E.addTopics(store, key, ["Royalties"]);
+  let prompt = "";
+  const llm = {chatJson: async (msgs, schema, validate) => {
+    prompt = msgs[1].content;
+    if (schema.properties.topics) return validate({topics: [{name: "Royalties"}, {name: "Copyright", description: "Owning songs"}, {name: "copyright"}, "Branding"]});
+    if (schema.properties.concepts) return validate({concepts: [{name: "PRS", why: "collects"}, {name: "PPL", why: "recordings"}]});
+    return validate({steps: [1, 2].map((i) => ({teach: "Step " + i + " teaches one idea with a concrete example from the music industry.", question: "Which body collects royalty number " + i + "?", choices: ["PRS for Music", "The BPI", "Spotify", "A record shop"], answer_index: 0, explanation: "PRS collects for songwriters."})), recap: "r"});
+  }};
+  const sugg = await E.suggestTopics(llm, store, key);
+  assert.deepEqual(sugg.map((t) => t.name), ["Copyright", "Branding"]);  // ones you have are left out
+  assert.match(prompt, /Topics they already have \(don't repeat these\): Royalties/);
+  const m = new E.Modules(store).get(key), t = E.moduleTopics(m)[0];
+  const cs = await E.suggestTopicConcepts(llm, m, t);
+  assert.equal(cs.length, 2);
+  assert.match(prompt, /Module: Music business and marketing\n[\s\S]*Topic: Royalties/);
+  const subject = E.topicSubject(m, t);
+  const lesson = await E.lessonSteps(llm, subject, cs[0]);
+  assert.equal(lesson.steps.length, 2);
+  assert.match(prompt, /Topic: Royalties[\s\S]*how it applies to this topic of my module/);
+  assert.doesNotMatch(prompt, /Assignment:|this assignment/);
+  assert.match(E.prompts.followup(subject, cs[0], [], "why?")[0].content, /in the topic "Royalties" of the module "Music business and marketing"/);
+  assert.match(E.prompts.learn(subject, cs[0])[1].content, /to show I understand it/);
+});
