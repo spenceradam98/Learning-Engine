@@ -930,7 +930,7 @@ function openAssignment(id) {
   $("td-msg").innerHTML = ""; $("td-new").value = ""; $("td-basic").classList.add("hidden");
   renderTodos();
   asgRes.render();
-  renderAsgClasses();
+  try { renderAsgClasses(); } catch (e) { console.error(e); }
   showSub("learn");
   $("ta-msg").innerHTML = "";
   $("ta-bar").classList.add("hidden");
@@ -1350,6 +1350,17 @@ $("ad-delete").onclick = () => {
 // Classes from this module's Classes section can be attached to an assignment.
 // Their notes show in the Learn tab, and the AI uses them for lessons, the
 // to-do list, the writing coach and videos and links.
+// If the browser still has an older copy of index.html (it can keep one for a
+// few minutes after an update), these boxes aren't in it: add them here, so a
+// stale page never stops the rest of the app from working.
+function ensureEl(id, make) {
+  let el = $(id);
+  if (!el) { el = document.createElement("div"); el.id = id; try { make(el); } catch (e) { /* page layout unknown: keep it detached */ } }
+  return el;
+}
+ensureEl("ad-classes", (el) => { el.className = "class-links"; $("ad-meta").after(el); });
+ensureEl("ad-classes-msg", (el) => $("ad-classes").after(el));
+ensureEl("ad-class-notes", (el) => $("ad-learn").prepend(el));
 function renderAsgClasses() {
   if (!ASSIGN) return;
   const a = ASSIGN, all = E.moduleClasses(modules.get(a.module)), linked = a.linked_classes || [];
