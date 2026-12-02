@@ -306,7 +306,7 @@ export function deckEditor(root, h) {
         }
         const title = deck.title || (host.defaultTitle ? host.defaultTitle() : "Slides");
         h.download(h.safeName(title) + ".pptx", O.makePptx({title, slides}), "application/vnd.openxmlformats-officedocument.presentationml.presentation");
-        h.note(q(".dk-msg"), "good", "Downloaded. It opens in PowerPoint, Keynote and Google Slides (File > Import slides), with your speaker notes and picture credits.");
+        h.note(q(".dk-msg"), "good", "Downloaded. It opens in PowerPoint and Keynote. For Google Slides, upload it to Google Drive and open it with Google Slides. Your speaker notes and picture credits are in it. If it ever won't open, use Present to show it here, or PDF to save it.");
       } else if (tool === "pdf" || tool === "handout") {
         printPage(M.deckHtml(deck, await pictureUrls(sl.map((s) => s.image).filter(Boolean)), tool === "handout"));
       } else if (tool === "feedback") {

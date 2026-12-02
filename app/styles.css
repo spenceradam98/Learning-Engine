@@ -243,3 +243,11 @@ body.showing { overflow: hidden; }
   #tp-concepts .concept > .list-item { flex-direction: column; align-items: flex-start; gap: 6px; }
   .topic-head .btns { width: 100%; }
 }
+
+/* class slides attached to an assignment */
+.class-links { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 4px 0 0; }
+.class-links .pill { display: inline-flex; align-items: center; gap: 4px; }
+.class-links .pill button { border: 0; background: none; color: inherit; cursor: pointer; font-size: 15px; line-height: 1; padding: 0 2px; }
+.class-links select { width: auto; max-width: 100%; }
+#ad-class-notes details { margin-bottom: 10px; }
+#ad-class-notes:not(:empty) { margin-bottom: 16px; }
