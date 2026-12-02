@@ -135,4 +135,12 @@ test("makePptx writes slides, notes, pictures and credits", () => {
   assert.match(text, /Say a/);
   assert.match(text, /“Desk” by Ann \(CC0\)/);
   assert.equal(O.xmlText("a\u0001<b>"), "a&lt;b&gt;");
+  assert.match(text, /<p:defaultTextStyle>/);
+  assert.match(text, /<Slides>2<\/Slides>/);
+});
+
+test("a downloaded .pptx reads back in as class slides", async () => {
+  const bytes = O.makePptx({title: "Deck", slides: [{layout: "title", title: "Fans & brands", bullets: ["Week 5"], notes: "Hello"},
+    {layout: "content", title: "One", bullets: ["a **b**", "c"], notes: ""}]});
+  assert.deepEqual(await E.readPptx(bytes), ["Fans & brands\nWeek 5\nSpeaker notes: Hello", "One\na b\nc"]);
 });

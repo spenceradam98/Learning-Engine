@@ -207,6 +207,11 @@ How to get the slides in:
 - **PDF (best):** open the deck in Pitch and use its download button, if your teacher has allowed downloads. Text is read straight from the PDF.
 - **Screenshots:** take one per slide (on a Mac, Cmd+Shift+4 and drag over the slide) and add them all at once. They're read in the order you took them. The words are read on your computer with text recognition, which downloads about 10 MB the first time.
 - **Paste:** copy the slide text and put `---` between slides.
+- **PowerPoint (.pptx):** add the file as it is. The slide text and the speaker notes are read on your computer, in the deck's order (hidden slides are skipped). Keynote and Google Slides decks: export or download them as PowerPoint first. Old `.ppt` files need saving as `.pptx` or PDF.
+
+### Class slides in an assignment
+
+At the top of an assignment, use **＋ Attach class slides** to pick any of the module's classes. They show in the assignment's **Learn** tab (with their notes, a Listen button and a link back to the class), and the AI uses their notes, as background from class, in the assignment's lessons, to-do list, writing coach and videos and links. It always uses the class's latest notes. Click **×** to take them off. Moving the assignment to another module takes off its classes.
 
 ## To-do lists from the brief
 

@@ -930,6 +930,7 @@ function openAssignment(id) {
   $("td-msg").innerHTML = ""; $("td-new").value = ""; $("td-basic").classList.add("hidden");
   renderTodos();
   asgRes.render();
+  renderAsgClasses();
   showSub("learn");
   $("ta-msg").innerHTML = "";
   $("ta-bar").classList.add("hidden");
@@ -1331,7 +1332,8 @@ $("ad-move-go").onclick = () => {
   try {
     flushDraft(); flushNotes(); flushDeck();
     const a = assignments.move(ASSIGN.id, $("ad-move").value);
-    ASSIGN = a; MOD = a.module;
+    ASSIGN = assignments.get(a.id); MOD = a.module;
+    renderAsgClasses();
     $("ad-back").textContent = "← Back to " + modules.get(MOD).name;
     note($("ad-move-msg"), "good", "Moved to " + modules.get(MOD).name + ".");
   } catch (e) { note($("ad-move-msg"), "bad", e.message); }
@@ -1344,6 +1346,66 @@ $("ad-delete").onclick = () => {
   ASSIGN = null;
   openModule(k);
 };
+// ------------------------------------------- class slides in an assignment ---
+// Classes from this module's Classes section can be attached to an assignment.
+// Their notes show in the Learn tab, and the AI uses them for lessons, the
+// to-do list, the writing coach and videos and links.
+function renderAsgClasses() {
+  if (!ASSIGN) return;
+  const a = ASSIGN, all = E.moduleClasses(modules.get(a.module)), linked = a.linked_classes || [];
+  const free = all.filter((d) => !linked.some((x) => x.id === d.id));
+  let html = '<span class="muted">Class slides:</span>' + linked.map((d) => '<span class="pill">' + esc(d.title) +
+    '<button data-act="unlink" data-id="' + esc(d.id) + '" title="Take these class slides off this assignment" aria-label="Remove ' + esc(d.title) + '">×</button></span>').join("");
+  if (free.length) html += '<select id="ad-class-pick" aria-label="Attach class slides"><option value="">＋ Attach class slides...</option>' +
+    free.map((d) => '<option value="' + esc(d.id) + '">' + esc(d.title) + "</option>").join("") + "</select>";
+  else if (!all.length) html += '<span class="muted">none yet.</span> <button class="btn secondary" data-act="goclasses">Add class slides in ' + esc(modules.get(a.module).name) + "</button>";
+  $("ad-classes").innerHTML = html;
+  $("ad-class-notes").innerHTML = linked.map((d) => {
+    const hasNotes = !!(d.notes || "").trim();
+    const body = hasNotes ? md(E.classBody(d)) : '<p class="muted">No notes made from these slides yet: the AI uses the slide text for now. ' +
+      "Open them in Classes and click Make notes for fuller help.</p>" + d.slides.map((sl, i) => "<p><b>Slide " + (i + 1) + ":</b> " + esc(sl.text || "(no text)") +
+      (sl.remarks ? '<br><span class="muted">From class: ' + esc(sl.remarks) + "</span>" : "") + "</p>").join("");
+    return '<details data-id="' + esc(d.id) + '"><summary><b>From class: ' + esc(d.title) + '</b> <span class="muted">(' + d.slides.length + " slide" +
+      (d.slides.length === 1 ? "" : "s") + (hasNotes ? " · notes" : "") + ')</span></summary><div class="out">' + body + "</div>" +
+      '<div class="btns"><button class="btn secondary listen" data-act="listen">▶ Listen</button><button class="btn secondary" data-act="openclass">Open in Classes</button></div></details>';
+  }).join("");
+}
+function goToClass(id) {
+  flushDraft(); flushNotes(); flushDeck();
+  const k = reloadAssign().module;
+  ASSIGN = null;
+  openModule(k);
+  if (id) { try { openClass(id); } catch (e) { /* the class was deleted */ } }
+  else { $("sl-box").open = true; $("classes-card").scrollIntoView({behavior: "smooth", block: "start"}); }
+}
+$("ad-classes").addEventListener("change", (e) => {
+  if (e.target.id !== "ad-class-pick" || !e.target.value || !ASSIGN) return;
+  const id = e.target.value;
+  saveAssign((a) => E.linkClass(a, id));
+  reloadAssign();
+  renderAsgClasses();
+  const d = (ASSIGN.linked_classes || []).find((x) => x.id === id);
+  note($("ad-classes-msg"), "good", "Attached " + (d ? d.title : "the class slides") + ". The AI now uses them in new lessons, the to-do list and the writing coach." +
+    ((ASSIGN.concepts || []).length ? " To have the key concepts redone with them, click Re-analyse the brief." : ""));
+});
+$("ad-classes").addEventListener("click", (e) => {
+  const act = e.target.dataset.act;
+  if (act === "unlink") {
+    saveAssign((a) => E.unlinkClass(a, e.target.dataset.id));
+    reloadAssign();
+    renderAsgClasses();
+    $("ad-classes-msg").innerHTML = "";
+  } else if (act === "goclasses") goToClass(null);
+});
+$("ad-class-notes").addEventListener("click", (e) => {
+  const act = e.target.dataset.act, box = e.target.closest("details[data-id]");
+  if (!act || !box || !ASSIGN) return;
+  const d = (ASSIGN.linked_classes || []).find((x) => x.id === box.dataset.id);
+  if (!d) return;
+  if (act === "listen") Speech.play("Class: " + d.title, E.classBody(d));
+  if (act === "openclass") goToClass(d.id);
+});
+
 // ------------------------------------------------ pictures and presentations ---
 // Pictures live in IndexedDB (media.js); the assignment keeps the list of them.
 // Slides are kept on the assignment as a.deck.
@@ -1780,7 +1842,7 @@ $("sl-link").addEventListener("input", () => {
 });
 $("sl-read").onclick = async () => {
   const files = $("sl-files").files, pasted = $("sl-paste").value;
-  if (!(files && files.length) && !pasted.trim()) { note($("sl-msg"), "warn", "Add the PDF or screenshots of the slides, or paste their text."); return; }
+  if (!(files && files.length) && !pasted.trim()) { note($("sl-msg"), "warn", "Add the PowerPoint (.pptx), the PDF or screenshots of the slides, or paste their text."); return; }
   const btn = $("sl-read"), key = MOD;
   busy(btn, true);
   try {

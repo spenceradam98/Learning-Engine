@@ -882,6 +882,7 @@ export const prompts = {
     if (a.course) out += "Course: " + a.course + "\n";
     out += 'Brief:\n"""\n' + trim(a.brief_text) + '\n"""\n';
     if (a.rubric_text) out += 'Marking rubric:\n"""\n' + trim(a.rubric_text, 2000) + '\n"""\n';
+    out += classContext(a.linked_classes);
     return out;
   },
   concepts(a) {
@@ -1128,11 +1129,14 @@ export class Assignments {
   move(id, module) {
     if (!new Modules(this.store).has(module)) throw new Error("That module no longer exists.");
     const a = this.get(id);
+    if (a.module !== module) a.class_ids = [];  // class slides belong to the old module
     a.module = module;
     this.save(a);
     return a;
   }
-  get(id) { const a = this.all()[id]; if (!a) throw new Error("That assignment no longer exists."); return a; }
+  // The class slides attached to the assignment come along as a.linked_classes
+  // (not saved with it: they're looked up fresh, so their latest notes are used).
+  get(id) { const a = this.all()[id]; if (!a) throw new Error("That assignment no longer exists."); return withLinkedClasses(this.store, a); }
   save(a) { const all = this.all(); a.updated_at = nowIso(); all[a.id] = a; this.store.set("assignments", all); }
   add(f) {
     if (!(f.title || "").trim() || !(f.brief || "").trim()) throw new Error("An assignment needs a title and the brief text.");
@@ -1151,6 +1155,43 @@ export class Assignments {
     this.store.remove("questions:" + ASSIGNMENT_PREFIX + id);
     this.store.remove("progress:" + ASSIGNMENT_PREFIX + id);
   }
+}
+
+// ------------------------------------------------- class slides in assignments ---
+// You can attach classes from the assignment's module (their slides and notes)
+// to an assignment. The AI then uses those notes in the assignment's lessons,
+// to-do list, writing coach and videos and links.
+export function assignmentClasses(store, a) {
+  const ids = Array.isArray(a && a.class_ids) ? a.class_ids : [];
+  if (!ids.length) return [];
+  const mods = new Modules(store), classes = mods.has(a.module) ? moduleClasses(mods.get(a.module)) : [];
+  return ids.map((id) => classes.find((d) => d.id === id)).filter(Boolean);
+}
+export function withLinkedClasses(store, a) {
+  Object.defineProperty(a, "linked_classes", {value: assignmentClasses(store, a), enumerable: false, configurable: true, writable: true});
+  return a;
+}
+export function linkClass(a, id) {
+  a.class_ids = (Array.isArray(a.class_ids) ? a.class_ids : []).filter((x) => x !== id).concat([id]).slice(-12);
+  return a;
+}
+export function unlinkClass(a, id) {
+  a.class_ids = (Array.isArray(a.class_ids) ? a.class_ids : []).filter((x) => x !== id);
+  return a;
+}
+// A class's notes if they've been made, otherwise its slides and class remarks.
+export function classBody(d) {
+  const notes = String(d.notes || "").replace(/^## Class slides: .*\n+/, "").trim();
+  if (notes) return notes;
+  return (d.slides || []).map((s, i) => "Slide " + (i + 1) + ": " + (s.text || "(no text)") + (s.remarks ? "\nFrom class: " + s.remarks : "")).join("\n");
+}
+// The attached classes, for the AI. Shared between them so a long set still fits.
+export function classContext(classes, budget) {
+  if (!classes || !classes.length) return "";
+  const each = Math.max(700, Math.floor((budget || 4500) / classes.length));
+  return "Class slides from my course attached to this assignment (what was taught in class: use them to link your help to the class, " +
+    "but they are background, not extra requirements of the brief):\n" +
+    classes.map((d) => 'Class "' + d.title + '":\n"""\n' + trim(classBody(d), each) + '\n"""').join("\n") + "\n";
 }
 
 export function validateConcepts(obj) {
@@ -1652,6 +1693,7 @@ export function assignmentMarkdown(a) {
   if (meta) out.push("_" + meta + "_", "");
   out.push("## Brief", "", a.brief_text, "");
   if (a.rubric_text) out.push("## Rubric", "", a.rubric_text, "");
+  if ((a.linked_classes || []).length) out.push("## Class slides", "", ...a.linked_classes.map((d) => "- " + d.title), "");
   if ((a.todos || []).length) out.push("## To-do list", "", todoMarkdown(a), "");
   out.push(...resourcesMarkdown(assignmentResources(a)));
   if (a.notes) out.push("## My notes", "", a.notes, "");
@@ -2317,6 +2359,101 @@ export function sortSlideFiles(files) {
   return Array.from(files).sort((x, y) => String(x.name).localeCompare(String(y.name), undefined, {numeric: true, sensitivity: "base"}));
 }
 
+// ------------------------------------------------------- PowerPoint files ---
+// A .pptx (from PowerPoint, Keynote's "Export to PowerPoint" or Google Slides'
+// "Download > Microsoft PowerPoint") is a zip of XML files. This reads it on
+// this computer with no library: the zip's own index, the browser's built-in
+// deflate decoder, and the slide text and speaker notes out of the XML.
+
+// Returns {path: Uint8Array} for the files in a zip whose path passes want(path).
+export async function readZip(bytes, want) {
+  const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength), dec = new TextDecoder();
+  let end = -1;
+  for (let i = b.length - 22; i >= Math.max(0, b.length - 65557); i--) if (dv.getUint32(i, true) === 0x06054b50) { end = i; break; }
+  if (end < 0) throw new Error("not a zip file");
+  const count = dv.getUint16(end + 10, true);
+  let p = dv.getUint32(end + 16, true);
+  const out = {};
+  for (let n = 0; n < count; n++) {
+    if (p + 46 > b.length || dv.getUint32(p, true) !== 0x02014b50) throw new Error("the file is damaged");
+    const method = dv.getUint16(p + 10, true), csize = dv.getUint32(p + 20, true);
+    const nameLen = dv.getUint16(p + 28, true), extraLen = dv.getUint16(p + 30, true), commentLen = dv.getUint16(p + 32, true);
+    const local = dv.getUint32(p + 42, true), name = dec.decode(b.subarray(p + 46, p + 46 + nameLen));
+    p += 46 + nameLen + extraLen + commentLen;
+    if (want && !want(name)) continue;
+    const start = local + 30 + dv.getUint16(local + 26, true) + dv.getUint16(local + 28, true), raw = b.subarray(start, start + csize);
+    if (method === 0) out[name] = raw;
+    else if (method === 8) out[name] = await inflateRaw(raw);
+    else throw new Error("it uses a kind of compression this app can't read");
+  }
+  return out;
+}
+async function inflateRaw(raw) {
+  if (typeof DecompressionStream === "undefined") throw new Error("this browser is too old to open it. Update the browser, or save the slides as a PDF");
+  const stream = new Blob([raw]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+function xmlUnescape(s) {
+  return s.replace(/&(lt|gt|quot|apos|amp|#\d+|#x[0-9a-f]+);/gi, (m, e) => {
+    const k = e.toLowerCase();
+    if (k[0] === "#") { const n = k[1] === "x" ? parseInt(k.slice(2), 16) : parseInt(k.slice(1), 10); try { return String.fromCodePoint(n); } catch (er) { return ""; } }
+    return {lt: "<", gt: ">", quot: '"', apos: "'", amp: "&"}[k];
+  });
+}
+// The text of a slide (or notes page): one line per paragraph, shapes in order.
+// skipNumbers drops the slide number and the copy of the slide on a notes page.
+export function pptxXmlText(xml, skipNumbers) {
+  const lines = [];
+  for (const sh of String(xml).split(/<p:sp>|<p:sp\s[^>]*>/)) {
+    if (skipNumbers && /<p:ph\b[^>]*type="(?:sldNum|sldImg|dt|ftr|hdr)"/.test(sh)) continue;
+    for (const para of sh.split(/<\/a:p>/)) {
+      const runs = [];
+      para.replace(/<a:t(?:\s[^>]*)?>([^<]*)<\/a:t>|<a:t\s*\/>|<a:br\b[^>]*\/>/g, (m, t) => { runs.push(t === undefined ? (m.startsWith("<a:br") ? "\n" : "") : xmlUnescape(t)); return m; });
+      const line = runs.join("").trim();
+      if (line) lines.push(line);
+    }
+  }
+  return lines.join("\n");
+}
+function relTargets(xml, base) {
+  const out = {};
+  String(xml || "").replace(/<Relationship\b([^>]*)\/?>/g, (m, attrs) => {
+    const id = (attrs.match(/\bId="([^"]+)"/) || [])[1], target = (attrs.match(/\bTarget="([^"]+)"/) || [])[1], type = (attrs.match(/\bType="([^"]+)"/) || [])[1] || "";
+    if (id && target) out[id] = {target: resolvePath(base, xmlUnescape(target)), type};
+    return m;
+  });
+  return out;
+}
+function resolvePath(base, target) {
+  if (target.startsWith("/")) return target.slice(1);
+  const parts = base.split("/").slice(0, -1);
+  for (const seg of target.split("/")) { if (seg === "..") parts.pop(); else if (seg && seg !== ".") parts.push(seg); }
+  return parts.join("/");
+}
+// Returns one text per slide, in the deck's order, with the speaker notes after the slide's own text.
+export async function readPptx(bytes) {
+  const files = await readZip(bytes, (n) => /^ppt\/(presentation\.xml|_rels\/presentation\.xml\.rels|slides\/[^/]+\.xml|slides\/_rels\/[^/]+\.rels|notesSlides\/[^/]+\.xml)$/.test(n));
+  const dec = new TextDecoder(), txt = (path) => (files[path] ? dec.decode(files[path]) : "");
+  const pres = txt("ppt/presentation.xml");
+  if (!pres) throw new Error("it isn't a PowerPoint presentation");
+  const rels = relTargets(txt("ppt/_rels/presentation.xml.rels"), "ppt/presentation.xml");
+  const order = [];
+  const list = (pres.match(/<p:sldIdLst>([\s\S]*?)<\/p:sldIdLst>/) || [])[1] || "";
+  list.replace(/<p:sldId\b[^>]*\br:id="([^"]+)"/g, (m, rid) => { if (rels[rid]) order.push(rels[rid].target); return m; });
+  const out = [];
+  for (const path of order) {
+    if (!files[path]) continue;
+    if (/\bshow="0"/.test((txt(path).match(/<p:sld\b[^>]*>/) || [""])[0])) continue;  // hidden slide
+    const slide = pptxXmlText(txt(path), true);
+    const srels = relTargets(txt(path.replace(/([^/]+)$/, "_rels/$1.rels")), path);
+    const notesRel = Object.values(srels).find((r) => /\/notesSlide$/.test(r.type));
+    const notes = notesRel ? pptxXmlText(txt(notesRel.target), true) : "";
+    out.push([slide, notes ? "Speaker notes: " + notes : ""].filter(Boolean).join("\n"));
+  }
+  return out;
+}
+
 // Reading slides in the browser. PDF text is read with PDF.js; screenshots, and PDF
 // pages that are pictures, are read with Tesseract (text recognition on this
 // computer). Both libraries are pinned versions from jsDelivr, loaded only when used.
@@ -2382,11 +2519,20 @@ export async function readSlideFiles(files, onProgress) {
         }
         out.push(text);
       }
+    } else if (/\.pptx$/i.test(f.name) || /presentationml\.presentation$/i.test(f.type)) {
+      onProgress("Reading " + f.name + "...");
+      let texts;
+      try { texts = await readPptx(new Uint8Array(await f.arrayBuffer())); } catch (e) {
+        throw new Error("Couldn't open " + f.name + ": " + ((e && e.message) || e) + ".");
+      }
+      for (const t of texts) { if (out.length >= MAX_SLIDES) break; out.push(cleanSlideText(t)); }
+    } else if (/\.(ppt|key|odp)$/i.test(f.name)) {
+      throw new Error(f.name + " is an older or Keynote file this app can't read. Save it as .pptx (File > Save As or Export) or as a PDF, then add that.");
     } else if (/^image\//i.test(f.type) || /\.(png|jpe?g|webp|gif|bmp)$/i.test(f.name)) {
       onProgress("Reading the words in " + f.name + "...");
       out.push(await ocr(f, onProgress));
     } else {
-      throw new Error(f.name + " isn't a PDF or a picture. Add the PDF of the slides, or screenshots.");
+      throw new Error(f.name + " isn't a PowerPoint, PDF or picture. Add the .pptx or PDF of the slides, or screenshots.");
     }
   }
   return out;

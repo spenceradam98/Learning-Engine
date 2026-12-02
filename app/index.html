@@ -203,14 +203,14 @@
         <p class="muted">Your teacher's slides from each class, turned into study notes. They're kept apart from your assignments.
           The AI explains each slide, adds examples and the questions your teacher is likely to ask, and mixes in what you heard in class.</p>
         <details id="sl-box" class="slides-box">
-          <summary><b>＋ Add a class's slides</b> <span class="muted">(Pitch, PDF, screenshots or pasted text)</span></summary>
+          <summary><b>＋ Add a class's slides</b> <span class="muted">(PowerPoint, Pitch, PDF, screenshots or pasted text)</span></summary>
           <label for="sl-title">Name of the class</label>
           <input id="sl-title" placeholder="e.g. Week 5: How streaming royalties work">
           <label for="sl-link">Pitch link (optional, kept with your notes)</label>
           <input id="sl-link" type="url" placeholder="https://pitch.com/...">
           <div id="sl-link-help" class="note warn hidden"></div>
-          <label for="sl-files">Add the slides: the PDF, or screenshots of each slide</label>
-          <input id="sl-files" type="file" accept="application/pdf,.pdf,image/*" multiple>
+          <label for="sl-files">Add the slides: the PowerPoint (.pptx), the PDF, or screenshots of each slide</label>
+          <input id="sl-files" type="file" accept=".pptx,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/pdf,.pdf,image/*" multiple>
           <label for="sl-paste">Or paste the slide text (put <code>---</code> between slides)</label>
           <textarea id="sl-paste" style="min-height:90px" placeholder="Slide 1: What is a brand?&#10;---&#10;Slide 2: Who are your fans?"></textarea>
           <div class="btns"><button class="btn" id="sl-read">Read the slides</button></div>
@@ -239,6 +239,8 @@
           <button class="btn secondary" id="ad-export">Download my work for this assignment</button></div>
         <h2 id="ad-title" style="margin-top:12px"></h2>
         <p class="muted" id="ad-meta"></p>
+        <div id="ad-classes" class="class-links"></div>
+        <div id="ad-classes-msg"></div>
         <nav id="ad-nav" style="margin:8px 0 0">
           <button data-sub="learn" class="active">Learn</button>
           <button data-sub="todo" id="ad-todo-tab">To-do list</button>
@@ -250,6 +252,7 @@
         </nav>
       </div>
       <div class="card" id="ad-learn">
+        <div id="ad-class-notes"></div>
         <h3 style="margin-top:0">Key concepts for this assignment</h3>
         <p class="muted">Open as many lessons as you like: each one stays under its concept. Click <b>Save to my notes</b> to keep a lesson in this assignment's notes, or <b>Teach all</b> to have every concept taught in one go.</p>
         <div id="ta-bar" class="hidden">

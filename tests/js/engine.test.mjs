@@ -1174,3 +1174,78 @@ test("the AI suggests topics and key concepts, and teaches a topic's concept", a
   assert.match(E.prompts.followup(subject, cs[0], [], "why?")[0].content, /in the topic "Royalties" of the module "Music business and marketing"/);
   assert.match(E.prompts.learn(subject, cs[0])[1].content, /to show I understand it/);
 });
+
+// A zip with deflate-compressed entries, like PowerPoint writes.
+async function deflatedZip(files) {
+  const zlib = await import("node:zlib");
+  const enc = new TextEncoder(), parts = [], central = [];
+  let offset = 0;
+  const u16 = (v) => [v & 0xFF, (v >>> 8) & 0xFF], u32 = (v) => [v & 0xFF, (v >>> 8) & 0xFF, (v >>> 16) & 0xFF, (v >>> 24) & 0xFF];
+  for (const [path, text] of Object.entries(files)) {
+    const name = enc.encode(path), raw = enc.encode(text), data = new Uint8Array(zlib.deflateRawSync(raw)), crc = zlib.crc32 ? zlib.crc32(raw) : 0;
+    const common = [...u16(20), ...u16(0), ...u16(8), ...u16(0), ...u16(0x21), ...u32(crc), ...u32(data.length), ...u32(raw.length), ...u16(name.length), ...u16(0)];
+    const local = new Uint8Array([...u32(0x04034b50), ...common]);
+    parts.push(local, name, data);
+    central.push(new Uint8Array([...u32(0x02014b50), ...u16(20), ...common, ...u16(0), ...u16(0), ...u16(0), ...u32(0), ...u32(offset)]), name);
+    offset += local.length + name.length + data.length;
+  }
+  const size = central.reduce((n, p) => n + p.length, 0), n = Object.keys(files).length;
+  const end = new Uint8Array([...u32(0x06054b50), ...u16(0), ...u16(0), ...u16(n), ...u16(n), ...u32(size), ...u32(offset), ...u16(0)]);
+  return new Uint8Array(Buffer.concat(parts.concat(central, [end])));
+}
+
+test("class slides can be read from a PowerPoint file, in order, with speaker notes", async () => {
+  const P = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="r" xmlns:p="p"';
+  const sp = (text, ph) => "<p:sp><p:nvSpPr><p:nvPr>" + (ph ? '<p:ph type="' + ph + '"/>' : "") + "</p:nvPr></p:nvSpPr><p:txBody>" +
+    text.map((t) => "<a:p><a:r><a:t>" + t + "</a:t></a:r></a:p>").join("") + "</p:txBody></p:sp>";
+  const rel = (list) => "<Relationships>" + list.map((r) => '<Relationship Id="' + r[0] + '" Type="http://x/relationships/' + r[1] + '" Target="' + r[2] + '"/>').join("") + "</Relationships>";
+  const zip = await deflatedZip({
+    "ppt/presentation.xml": "<p:presentation " + P + '><p:sldIdLst><p:sldId id="256" r:id="rId9"/><p:sldId id="257" r:id="rId8"/><p:sldId id="258" r:id="rId7"/></p:sldIdLst></p:presentation>',
+    "ppt/_rels/presentation.xml.rels": rel([["rId7", "slide", "slides/slide3.xml"], ["rId8", "slide", "slides/slide1.xml"], ["rId9", "slide", "/ppt/slides/slide2.xml"]]),
+    "ppt/slides/slide2.xml": "<p:sld " + P + "><p:cSld><p:spTree>" + sp(["Week 5 &amp; royalties"], "title") + sp(["12"], "sldNum") + "</p:spTree></p:cSld></p:sld>",
+    "ppt/slides/_rels/slide2.xml.rels": rel([["rId1", "notesSlide", "../notesSlides/notesSlide1.xml"]]),
+    "ppt/notesSlides/notesSlide1.xml": "<p:notes " + P + "><p:cSld><p:spTree>" + sp([""], "sldImg") + sp(["Ask who owns the master"], "body") + sp(["12"], "sldNum") + "</p:spTree></p:cSld></p:notes>",
+    "ppt/slides/slide1.xml": "<p:sld " + P + "><p:cSld><p:spTree>" + sp(["Who gets paid?", "Songwriters", "Labels"]) + "</p:spTree></p:cSld></p:sld>",
+    "ppt/slides/slide3.xml": "<p:sld " + P + ' show="0"><p:cSld><p:spTree>' + sp(["Hidden"]) + "</p:spTree></p:cSld></p:sld>",
+  });
+  const texts = await E.readPptx(zip);
+  assert.deepEqual(texts, ["Week 5 & royalties\nSpeaker notes: Ask who owns the master", "Who gets paid?\nSongwriters\nLabels"]);
+  await assert.rejects(() => E.readPptx(new Uint8Array([1, 2, 3])), /not a zip/);
+  // A file chosen in the Classes section goes through the same reader.
+  const file = {name: "Week 5.pptx", type: "", arrayBuffer: async () => zip.buffer.slice(zip.byteOffset, zip.byteOffset + zip.byteLength)};
+  assert.equal((await E.readSlideFiles([file])).length, 2);
+  await assert.rejects(() => E.readSlideFiles([{name: "old.key", type: ""}]), /Save it as \.pptx/);
+});
+
+test("class slides attached to an assignment reach the AI and move with the module", () => {
+  const store = new E.Store(E.memoryBackend());
+  const mods = new E.Modules(store), [k1, k2] = mods.list().map((m) => m.key);
+  const w1 = E.newDeck({title: "Week 1", slides: [{text: "Brand", remarks: "fans first"}]});
+  const w2 = E.newDeck({title: "Week 2", slides: ["Royalties"]});
+  E.saveClass(store, k1, w1); E.saveClass(store, k1, w2);
+  const asg = new E.Assignments(store), a = asg.add({title: "Essay", brief: "Write about fans.", module: k1});
+  assert.equal(E.prompts.brief(asg.get(a.id)).includes("Class slides"), false);
+  asg.save(E.linkClass(asg.get(a.id), w1.id));
+  let got = asg.get(a.id);
+  assert.deepEqual(got.linked_classes.map((d) => d.title), ["Week 1"]);
+  assert.match(E.prompts.brief(got), /Class "Week 1":\n"""\nSlide 1: Brand\nFrom class: fans first/);
+  assert.match(E.prompts.todos(got, [])[1].content, /background, not extra requirements/);
+  // The notes are used once they're made, and always the latest ones.
+  w1.notes = "## Class slides: Week 1\n\nFans come first in a brand.";
+  E.saveClass(store, k1, w1);
+  got = asg.get(a.id);
+  assert.match(E.prompts.brief(got), /Fans come first in a brand/);
+  assert.match(E.assignmentMarkdown(got), /## Class slides\n\n- Week 1/);
+  // Not stored on the assignment itself.
+  assert.equal("linked_classes" in (store.get("assignments", {})[a.id]), false);
+  // A deleted class drops out; unlinking works.
+  asg.save(E.linkClass(asg.get(a.id), w2.id));
+  E.removeClass(store, k1, w2.id);
+  assert.deepEqual(asg.get(a.id).linked_classes.map((d) => d.title), ["Week 1"]);
+  asg.save(E.unlinkClass(asg.get(a.id), w1.id));
+  assert.equal(asg.get(a.id).linked_classes.length, 0);
+  // Moving to another module clears links to the old module's classes.
+  asg.save(E.linkClass(asg.get(a.id), w1.id));
+  asg.move(a.id, k2);
+  assert.deepEqual(asg.get(a.id).class_ids, []);
+});

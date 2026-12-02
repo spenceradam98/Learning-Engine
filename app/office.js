@@ -41,7 +41,14 @@ function coreProps(title) {
     '<dcterms:created xsi:type="dcterms:W3CDTF">' + now + '</dcterms:created><dcterms:modified xsi:type="dcterms:W3CDTF">' + now + "</dcterms:modified>" +
     "</cp:coreProperties>";
 }
-const APP_PROPS = XML_HEAD + '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Application>Learning Engine</Application></Properties>';
+// The full set of document properties PowerPoint itself writes, so stricter
+// readers (PowerPoint for Mac, Keynote) find everything they look for.
+function appProps(extra) {
+  return XML_HEAD + '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes">' +
+    "<TotalTime>0</TotalTime><Application>Learning Engine</Application>" + (extra || "") +
+    "<ScaleCrop>false</ScaleCrop><LinksUpToDate>false</LinksUpToDate><SharedDoc>false</SharedDoc><HyperlinksChanged>false</HyperlinksChanged><AppVersion>16.0000</AppVersion></Properties>";
+}
+const APP_PROPS = appProps();
 const PKG_RELS = (main) => rels([["rId1", "officeDocument", main], ["rId2", "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties", "docProps/core.xml"],
   ["rId3", "extended-properties", "docProps/app.xml"]]);
 function contentTypes(overrides) {
@@ -203,6 +210,11 @@ const NOTES_MASTER = XML_HEAD + "<p:notesMaster " + P_NS + '><p:cSld><p:bg><p:bg
   "</p:spTree></p:cSld>" + CLR_MAP +
   '<p:notesStyle><a:lvl1pPr marL="0" algn="l"><a:defRPr sz="1200"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill><a:latin typeface="+mn-lt"/></a:defRPr></a:lvl1pPr></p:notesStyle></p:notesMaster>';
 
+// PowerPoint and Keynote fall back on these for any text that sets nothing itself.
+const DEFAULT_TEXT_STYLE = "<p:defaultTextStyle>" + [0, 1, 2, 3, 4].map((i) => "<a:lvl" + (i + 1) + 'pPr marL="' + i * 457200 +
+  '" algn="l" defTabSz="914400" rtl="0" eaLnBrk="1" latinLnBrk="0" hangingPunct="1"><a:defRPr sz="1800" kern="1200"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill>' +
+  '<a:latin typeface="+mn-lt"/><a:ea typeface="+mn-ea"/><a:cs typeface="+mn-cs"/></a:defRPr></a:lvl' + (i + 1) + "pPr>").join("") + "</p:defaultTextStyle>";
+
 function slideXml(s, rImg) {
   let tree;
   if (s.layout === "title") {
@@ -265,7 +277,7 @@ export function makePptx(deck) {
   const presentation = XML_HEAD + "<p:presentation " + P_NS + ' saveSubsetFonts="1">' +
     '<p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst><p:notesMasterIdLst><p:notesMasterId r:id="rId2"/></p:notesMasterIdLst>' +
     "<p:sldIdLst>" + slides.map((s, i) => '<p:sldId id="' + (256 + i) + '" r:id="rId' + (10 + i) + '"/>').join("") + "</p:sldIdLst>" +
-    '<p:sldSz cx="' + SLIDE_W + '" cy="' + SLIDE_H + '"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>';
+    '<p:sldSz cx="' + SLIDE_W + '" cy="' + SLIDE_H + '"/><p:notesSz cx="6858000" cy="9144000"/>' + DEFAULT_TEXT_STYLE + "</p:presentation>";
   ct("/ppt/presentation.xml", "presentationml.presentation.main+xml");
   ct("/ppt/slideMasters/slideMaster1.xml", "presentationml.slideMaster+xml");
   ct("/ppt/slideLayouts/slideLayout1.xml", "presentationml.slideLayout+xml");
@@ -280,7 +292,7 @@ export function makePptx(deck) {
     {path: "[Content_Types].xml", text: contentTypes(over)},
     {path: "_rels/.rels", text: PKG_RELS("ppt/presentation.xml")},
     {path: "docProps/core.xml", text: coreProps(deck.title || "")},
-    {path: "docProps/app.xml", text: APP_PROPS},
+    {path: "docProps/app.xml", text: appProps("<PresentationFormat>On-screen Show (16:9)</PresentationFormat><Slides>" + slides.length + "</Slides><Notes>" + slides.length + "</Notes><HiddenSlides>0</HiddenSlides><MMClips>0</MMClips>")},
     {path: "ppt/presentation.xml", text: presentation},
     {path: "ppt/_rels/presentation.xml.rels", text: rels(presRels)},
     {path: "ppt/presProps.xml", text: XML_HEAD + "<p:presentationPr " + P_NS + "/>"},
