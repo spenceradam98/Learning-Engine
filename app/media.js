@@ -6,6 +6,7 @@
 // Everything above the "browser only" line is plain logic that the tests run.
 
 import {prompts, trim, nowIso} from "./engine.js";
+import * as D from "./slide-design.js";
 
 export const MAX_IMAGES = 40;                 // per assignment
 export const MAX_INPUT_BYTES = 25 * 1024 * 1024;
@@ -135,18 +136,56 @@ export function mediaNeeds(a) {
 }
 
 // --------------------------------------------------------------- slides ---
+// A slide: {id, layout, title, subtitle, bullets, heading, heading2, bullets2,
+// stats: [{value, label}], diagram: {type, items: [{label, detail}]}, notes, image, image_query}.
+// Which fields show depends on the layout (see slide-design.js). A bullet that
+// starts with two spaces is a sub-point of the one before it.
+export const cleanBullets = (list) => (Array.isArray(list) ? list : String(list || "").split("\n"))
+  .map((b) => { const raw = String(b == null ? "" : b), sub = /^(\s{2,}|\t)/.test(raw); const t = clean(raw.replace(/^\s*[-*•–]\s*/, ""), 300); return t ? (sub ? "  " + t : t) : ""; })
+  .filter(Boolean).slice(0, 12);
 export function blankSlide(f) {
   f = f || {};
-  return {id: newSlideId(), layout: f.layout === "title" ? "title" : "content", title: clean(f.title, 160),
-    bullets: (Array.isArray(f.bullets) ? f.bullets : String(f.bullets || "").split("\n")).map((b) => clean(String(b).replace(/^\s*[-*•]\s*/, ""), 300)).filter(Boolean).slice(0, 10),
+  const layout = D.layoutId(f.layout);
+  const out = {id: newSlideId(), layout, title: clean(f.title, 300), subtitle: String(f.subtitle == null ? "" : f.subtitle).replace(/[ \t]+/g, " ").trim().slice(0, 300),
+    bullets: cleanBullets(f.bullets), heading: clean(f.heading, 80), heading2: clean(f.heading2, 80), bullets2: cleanBullets(f.bullets2),
+    stats: (Array.isArray(f.stats) ? f.stats : []).filter((x) => x && typeof x === "object").map((x) => ({value: clean(x.value, 24), label: clean(x.label, 120)})).filter((x) => x.value || x.label).slice(0, 4),
+    diagram: {type: D.diagramId(f.diagram && f.diagram.type), items: (f.diagram && Array.isArray(f.diagram.items) ? f.diagram.items : [])
+      .map((x) => (typeof x === "string" ? {label: x} : x)).filter((x) => x && typeof x === "object")
+      .map((x) => ({label: clean(x.label, 60), detail: clean(x.detail, 120)})).filter((x) => x.label || x.detail).slice(0, 7)},
     notes: String(f.notes || "").trim().slice(0, 4000), image: /^img[a-z0-9]{4,20}$/.test(String(f.image || "")) ? f.image : "",
     image_query: clean(f.image_query, 80)};
+  // Older slides kept a title slide's subtitle in its bullets.
+  if ((layout === "title" || layout === "section" || layout === "closing") && f.subtitle == null && out.bullets.length) { out.subtitle = out.bullets.map((b) => b.trim()).join("\n"); out.bullets = []; }
+  return out;
+}
+// The editor writes numbers and diagram parts as "value | label" lines.
+export const pairsText = (list, a, b) => (list || []).map((x) => x[a] + (x[b] ? " | " + x[b] : "")).join("\n");
+export const parsePairs = (text, a, b) => String(text || "").split("\n").map((l) => l.trim()).filter(Boolean)
+  .map((l) => { const k = l.indexOf("|"); return k < 0 ? {[a]: l, [b]: ""} : {[a]: l.slice(0, k).trim(), [b]: l.slice(k + 1).trim()}; });
+// Text lines of a slide, whatever its layout (for the AI, listening and text export).
+export function slideLines(s) {
+  const L = s.layout, out = [];
+  if (s.subtitle) out.push(L === "quote" ? "— " + s.subtitle : s.subtitle);
+  if (L === "two_column") {
+    if (s.heading || s.bullets.length) out.push((s.heading || "Left") + ":", ...s.bullets.map((b) => (D.isSub(b) ? "    - " : "  - ") + b.trim()));
+    if (s.heading2 || s.bullets2.length) out.push((s.heading2 || "Right") + ":", ...s.bullets2.map((b) => (D.isSub(b) ? "    - " : "  - ") + b.trim()));
+  } else s.bullets.forEach((b) => out.push((D.isSub(b) ? "  - " : "- ") + b.trim()));
+  if (L === "stats") s.stats.forEach((x) => out.push("- " + x.value + ": " + x.label));
+  if (L === "diagram" && s.diagram.items.length) out.push("Diagram (" + s.diagram.type + "): " + s.diagram.items.map((x) => x.label + (x.detail ? " (" + x.detail + ")" : "")).join(" → "));
+  return out;
+}
+// Section numbers for section slides, and the context each slide is drawn with.
+export function slideContext(deck, i, extra) {
+  const slides = deck.slides || [];
+  let section = 0;
+  for (let k = 0; k <= i && k < slides.length; k++) if (slides[k].layout === "section") section++;
+  return Object.assign({theme: D.getTheme(deck.theme), deckTitle: i > 0 ? deck.title : "", section, n: i + 1}, extra || {});
 }
 // A deck: its slides, plus the pictures it owns (found in picture libraries or
 // uploaded onto a slide). An assignment's slides can also use its figures.
 export function cleanDeck(d) {
   if (!d || typeof d !== "object" || !Array.isArray(d.slides)) return null;
-  const out = {title: clean(d.title, 160), slides: d.slides.filter((s) => s && typeof s === "object").slice(0, MAX_SLIDES)
+  const out = {title: clean(d.title, 160), theme: D.themeId(d.theme), slides: d.slides.filter((s) => s && typeof s === "object").slice(0, MAX_SLIDES)
     .map((s) => Object.assign(blankSlide(s), /^s[a-z0-9]{4,20}$/.test(String(s.id || "")) ? {id: s.id} : {})),
   pictures: cleanImages(d.pictures, 200), made_at: String(d.made_at || ""), updated_at: String(d.updated_at || "")};
   if (/^d[a-z0-9]{4,20}$/.test(String(d.id || ""))) out.id = d.id;
@@ -184,6 +223,13 @@ export function usedImageIds(assignments, decks) {
   return used;
 }
 // Slides from the AI. "figure" is a figure number from the student's pictures.
+const strList = (v) => (Array.isArray(v) ? v : typeof v === "string" ? v.split("\n") : []).map((x) => (x && typeof x === "object" ? x.text || x.label || "" : x));
+// The AI marks a sub-point with "- " at the start; inside the app it is two spaces.
+// The first bullet can't be a sub-point, and a list that is all "- " is a plain list.
+function aiBullets(v) {
+  const list = strList(v).map((b) => String(b || "")).filter((b) => b.trim()), dash = (t) => /^\s*-\s+/.test(t), all = list.every(dash);
+  return list.map((t, i) => (dash(t) && i && !all ? "  " + t.replace(/^\s*-\s+/, "") : t.replace(/^\s*[-*•]\s*/, "")));
+}
 export function validateSlides(obj, images) {
   const items = obj && !Array.isArray(obj) ? obj.slides : obj;
   if (!Array.isArray(items)) throw new Error("expected a list of slides");
@@ -191,26 +237,40 @@ export function validateSlides(obj, images) {
   const out = [];
   for (const it of items) {
     if (!it || typeof it !== "object") continue;
-    const title = clean(it.title, 160);
+    let layout = D.layoutId(it.layout || it.type);
+    if (layout === "title" && out.length) layout = "section";
+    const quote = layout === "quote" ? clean(it.quote || it.text || it.title, 300) : "";
+    const title = quote || clean(it.title || it.heading, 160);
     if (!title) continue;
     const n = Number(it.figure), img = Number.isInteger(n) && n >= 1 && images[n - 1] ? images[n - 1].id : "";
-    let bullets = it.bullets || it.points || [];
-    if (typeof bullets === "string") bullets = bullets.split("\n");
-    out.push(blankSlide({layout: it.layout === "title" && !out.length ? "title" : "content", title, bullets, notes: it.notes || it.speaker_notes || "", image: img,
-      image_query: /^(none|n\/a|-)$/i.test(String(it.image_query || "").trim()) ? "" : it.image_query}));
+    let bullets = aiBullets(it.bullets || it.points || it.left || []);
+    let subtitle = it.subtitle != null ? String(it.subtitle) : layout === "quote" ? String(it.attribution || it.author || it.source || "") : layout === "picture" ? String(it.caption || "") : null;
+    if (subtitle == null && (layout === "title" || layout === "section" || layout === "closing")) { subtitle = bullets.join("\n"); bullets = []; }
+    const stats = (Array.isArray(it.stats) ? it.stats : Array.isArray(it.numbers) ? it.numbers : []).map((x) => (typeof x === "string" ? {value: x.split(/\s*[|:]\s*/)[0], label: x.split(/\s*[|:]\s*/).slice(1).join(" ")} : x));
+    const dg = it.diagram && typeof it.diagram === "object" ? it.diagram : {type: it.diagram_type, items: it.steps || it.items || it.parts};
+    const slide = blankSlide({layout, title, subtitle: subtitle == null ? "" : subtitle, bullets, bullets2: aiBullets(it.bullets2 || it.right || []),
+      heading: it.heading || it.left_heading, heading2: it.heading2 || it.right_heading, stats, notes: it.notes || it.speaker_notes || "", image: img,
+      diagram: {type: dg.type || it.diagram_type || (/cycle|flow|hierarchy|timeline|stack/.test(String(it.layout)) ? it.layout : ""), items: Array.isArray(dg.items) ? dg.items : []},
+      image_query: /^(none|n\/a|-)$/i.test(String(it.image_query || "").trim()) ? "" : it.image_query});
+    // A layout with nothing to show falls back to title and points.
+    if (layout === "two_column" && !slide.bullets2.length && !slide.heading2) slide.layout = "content";
+    if (layout === "stats" && !slide.stats.length) slide.layout = "content";
+    if (layout === "diagram" && slide.diagram.items.length < 2) { slide.bullets = slide.bullets.length ? slide.bullets : slide.diagram.items.map((x) => x.label); slide.layout = "content"; }
+    out.push(slide);
   }
   if (!out.length) throw new Error("need at least one slide");
   return out.slice(0, MAX_SLIDES);
 }
+export const deckTheme = (obj) => D.themeId(obj && !Array.isArray(obj) ? obj.theme : "");
 export function deckText(deck) {
-  return (deck && deck.slides || []).map((s, i) => "Slide " + (i + 1) + ": " + s.title +
-    (s.bullets.length ? "\n" + s.bullets.map((b) => "- " + b).join("\n") : "") + (s.image ? "\n(picture)" : "") +
+  return (deck && deck.slides || []).map((s, i) => "Slide " + (i + 1) + " (" + ((D.LAYOUTS.find((l) => l.id === s.layout) || {}).name || "") + "): " + s.title +
+    (slideLines(s).length ? "\n" + slideLines(s).join("\n") : "") + (s.image ? "\n(picture)" : "") +
     (s.notes ? "\nSpeaker notes: " + s.notes : "")).join("\n\n");
 }
 export function deckMarkdown(deck) {
   if (!deck || !deck.slides || !deck.slides.length) return "";
   return ["## My presentation" + (deck.title ? ": " + deck.title : ""), ""].concat(deck.slides.map((s, i) => "### Slide " + (i + 1) + ": " + s.title + "\n" +
-    s.bullets.map((b) => "- " + b).join("\n") + (s.notes ? "\n\n_Speaker notes:_ " + s.notes : "") + "\n")).join("\n");
+    slideLines(s).join("\n") + (s.notes ? "\n\n_Speaker notes:_ " + s.notes : "") + "\n")).join("\n");
 }
 export function imagesMarkdown(a) {
   const imgs = cleanImages(a.images);
@@ -221,9 +281,24 @@ const figList = (images) => cleanImages(images).map((x, i) => "Figure " + (i + 1
 const SLIDES_SYSTEM = "You help a college student turn their OWN written work and notes into presentation slides. " +
   "Use only the ideas, facts and terms in the student's text. Never add content, facts, examples or arguments of your own, " +
   "and never fill gaps for them: point gaps out instead. You reply only with JSON.";
-const SLIDES_JSON = 'Reply ONLY with JSON like: {"slides": [{"layout": "title", "title": "...", "bullets": ["..."], "notes": "...", "figure": 0}, ' +
-  '{"layout": "content", "title": "...", "bullets": ["...", "..."], "notes": "...", "figure": 2}]}';
-
+// How the AI describes designed slides. Shared by every kind of deck.
+const LAYOUT_GUIDE = "Design it like a real PowerPoint deck: pick the layout that suits each slide and mix them, so it doesn't look the same on every slide.\n" +
+  "Layouts:\n" +
+  "- \"title\": slide 1 only. \"title\" and a short \"subtitle\".\n" +
+  "- \"section\": a divider that starts a new part of the talk. \"title\" and an optional one-line \"subtitle\". Use 1 to 3 in decks of 8 or more slides.\n" +
+  "- \"bullets\": \"title\" and 2 to 5 \"bullets\" of under 12 words. Start a bullet with \"- \" to make it a sub-point of the bullet before it (use sparingly).\n" +
+  "- \"two_column\": comparing two things (before and after, pros and cons, A versus B). \"title\", \"left_heading\", \"left\" (2 to 4 bullets), \"right_heading\", \"right\".\n" +
+  "- \"diagram\": when a process, signal chain, cycle, structure or timeline is easier to see than read. \"title\" and \"diagram\": {\"type\": one of " +
+  "\"flow\" (steps in order), \"cycle\" (steps that repeat), \"hierarchy\" (first item is the whole, the rest are its parts), \"stack\" (layers, top first), \"timeline\" (dates or stages in order); " +
+  "\"items\": 3 to 6 of {\"label\": 1 to 4 words, \"detail\": under 8 words or \"\"}}. Use a diagram whenever one would help understanding.\n" +
+  "- \"stats\": 2 to 4 key numbers or short facts. \"title\" and \"stats\": [{\"value\": under 10 characters, \"label\": under 10 words}].\n" +
+  "- \"quote\": one memorable quote or key definition. \"quote\" and \"attribution\".\n" +
+  "- \"picture\": when a picture does the work (a piece of equipment, a place, a layout). \"title\", a one-line \"caption\" and an \"image_query\".\n" +
+  "- \"closing\": the last slide, e.g. \"Questions?\" or the one big takeaway, with an optional \"subtitle\".\n" +
+  "Also pick a colour \"theme\" for the deck: one of " + Object.keys(D.THEMES).map((k) => "\"" + k + "\"").join(", ") + ".\n";
+const SLIDES_JSON = 'Reply ONLY with JSON like: {"theme": "classic", "slides": [{"layout": "title", "title": "...", "subtitle": "...", "notes": "...", "figure": 0}, ' +
+  '{"layout": "bullets", "title": "...", "bullets": ["...", "- a sub-point", "..."], "notes": "...", "figure": 2}, ' +
+  '{"layout": "diagram", "title": "...", "diagram": {"type": "flow", "items": [{"label": "...", "detail": "..."}]}, "notes": "...", "figure": 0}]}';
 export const slidePrompts = {
   // Slides from the student's own draft and notes.
   fromWork(a, source, n) {
@@ -232,23 +307,25 @@ export const slidePrompts = {
       '\nHere is my own work (my draft and notes):\n"""\n' + trim(source, 7000) + '\n"""\n' +
       (figs ? "\nMy pictures:\n" + figs + "\n" : "") +
       "\nTurn MY work into " + (n ? "about " + n : "6 to 12") + " slides. Rules:\n" +
-      "- Slide 1 is a title slide: layout \"title\", the title of my presentation, and one bullet as a subtitle (the course or assignment name).\n" +
-      "- Every other slide: a short title (under 8 words), 2 to 5 bullet points of under 12 words that condense MY points in MY terms, " +
+      "- Slide 1 is a title slide: the title of my presentation, and the course or assignment name as the subtitle.\n" +
+      "- Every other slide: a short title (under 8 words) and content that condenses MY points in MY terms, " +
       "and speaker notes of 2 to 5 sentences taken from my own sentences (tidied only slightly) so I can say them out loud.\n" +
-      "- If one of my pictures fits a slide, put its figure number in \"figure\" (otherwise 0).\n" +
+      "- Layouts only change how MY content is shown: a diagram must only use steps or parts I wrote about, numbers only ones in my work, quotes only ones I used.\n" +
+      "- If one of my pictures fits a slide, put its figure number in \"figure\" (otherwise 0). A slide with a figure uses layout \"bullets\" or \"picture\".\n" +
       "- If the brief or rubric asks for something my work doesn't cover yet, add a slide titled with that topic, with no bullets, " +
       "and speaker notes starting \"TO DO:\" that ask me what to add. Don't write it for me.\n" +
-      "- Keep the order of my work. Only end with a conclusion slide if my work has a conclusion.\n" + SLIDES_JSON}];
+      "- Keep the order of my work. Only end with a conclusion slide if my work has a conclusion.\n" + LAYOUT_GUIDE + SLIDES_JSON}];
   },
   // No draft yet: a structure with guiding questions, and no content.
   plan(a, n) {
     return [{role: "system", content: SLIDES_SYSTEM}, {role: "user", content: prompts.brief(a) +
       "\nI haven't written my presentation yet. Plan its structure as " + (n ? "about " + n : "6 to 10") + " slides.\n" +
-      "- Slide 1 is a title slide (layout \"title\", a working title, no bullets).\n" +
+      "- Slide 1 is a title slide (layout \"title\", a working title, no subtitle).\n" +
+      "- Use \"section\" slides for the main parts, and \"bullets\" for the rest. Suggest \"picture\" where the brief asks for screenshots or pictures. No diagrams, numbers or quotes: I make those.\n" +
       "- For every other slide give a title saying what the slide is for, NO bullets (I write those), and speaker notes starting \"TO DO:\" " +
       "with 2 or 3 guiding questions I should answer on that slide and which brief or rubric point it covers.\n" +
       "- If the brief asks for screenshots or pictures, say in the notes which slide they belong on. \"figure\" is always 0.\n" +
-      "- Don't write any of the content or answers.\n" + SLIDES_JSON}];
+      "- Don't write any of the content or answers.\n" + "Also pick a colour \"theme\": one of " + Object.keys(D.THEMES).map((k) => "\"" + k + "\"").join(", ") + ".\n" + SLIDES_JSON}];
   },
   // Teaching slides from lessons (or a topic): here the AI does write the content.
   teaching(f) {
@@ -259,15 +336,19 @@ export const slidePrompts = {
       "\nIt is for " + (pitch ? "pitching this idea to my lecturers: what it is, why it matters, how it works, and what I plan to do with it." :
         self ? "my own revision: clear, compact, easy to remember." : "teaching a class of students who are new to it.") + " " +
       "Use about " + (f.n || "8 to 12") + " slides. Rules:\n" +
-      "- Slide 1 is a title slide: layout \"title\", a clear title, one bullet as a subtitle.\n" +
-      "- One idea per slide. 2 to 5 bullet points of under 12 words each; **bold** the key term.\n" +
+      "- Slide 1 is a title slide with a clear title and a subtitle. End with a closing slide.\n" +
+      "- One idea per slide. Bullets are under 12 words each; **bold** the key term.\n" +
+      "- Include at least one diagram when the topic has a process, signal chain, cycle or structure (most do), and use pictures where seeing the thing helps.\n" +
       "- Speaker notes: 3 to 6 sentences saying what to explain on that slide, in a natural teaching voice, with an example.\n" +
       (f.source ? "- Keep to the facts in the lessons. Don't add facts you aren't sure of.\n" : "- Be accurate. Don't include anything you aren't sure of.\n") +
       (pitch ? "" : "- Near the end, add a \"Quick check\" slide with 2 or 3 questions (answers in the speaker notes), then a recap slide.\n") +
-      "- \"image_query\": 2 to 4 plain words to search a free photo library for a picture that helps on this slide (a real object, place or diagram, " +
-      "e.g. \"mixing console faders\", \"compressor diagram\"), or \"\" if no picture would help. No people's names or brands.\n" +
-      'Reply ONLY with JSON like: {"slides": [{"layout": "title", "title": "...", "bullets": ["..."], "notes": "...", "image_query": "recording studio"}, ' +
-      '{"layout": "content", "title": "...", "bullets": ["...", "..."], "notes": "...", "image_query": "..."}]}'}];
+      "- \"image_query\" on \"bullets\" and \"picture\" slides: 2 to 4 plain words to search a free photo library for a picture that helps on this slide (a real object, place or diagram, " +
+      "e.g. \"mixing console faders\", \"compressor diagram\"), or \"\" if no picture would help. No people's names or brands. Give one on about half the bullet slides.\n" +
+      LAYOUT_GUIDE +
+      'Reply ONLY with JSON like: {"theme": "studio", "slides": [{"layout": "title", "title": "...", "subtitle": "...", "notes": "..."}, ' +
+      '{"layout": "bullets", "title": "...", "bullets": ["**Term**: ...", "..."], "notes": "...", "image_query": "recording studio"}, ' +
+      '{"layout": "diagram", "title": "...", "diagram": {"type": "flow", "items": [{"label": "Microphone", "detail": "sound to signal"}, {"label": "...", "detail": "..."}]}, "notes": "..."}, ' +
+      '{"layout": "stats", "title": "...", "stats": [{"value": "120 dB", "label": "..."}], "notes": "..."}]}'}];
   },
   feedback(a, deck) {
     return [{role: "system", content: "You are a presentation coach for a college student. You help them improve their OWN slides. " +
@@ -306,31 +387,49 @@ export function draftHtml(a, urls) {
     "</style></head><body>" + body.join("") + "</body></html>";
 }
 
-export function slideHtml(s, url, n, credit) {
-  const bullets = s.bullets.filter(Boolean);
-  if (s.layout === "title")
-    return '<div class="slide title-slide"><div class="t">' + boldHtml(s.title) + '</div><div class="st">' + bullets.map(boldHtml).join("<br>") + "</div></div>";
-  return '<div class="slide' + (url ? " has-img" : "") + (url && !bullets.length ? " img-only" : "") + '"><div class="t">' + boldHtml(s.title) + "</div>" +
-    '<div class="b">' + (bullets.length ? "<ul>" + bullets.map((b) => "<li>" + boldHtml(b) + "</li>").join("") + "</ul>" : "") +
-    (url ? '<div class="i"><img src="' + escHtml(url) + '" alt=""></div>' : "") + "</div>" +
-    (url && credit ? '<div class="c">' + escHtml(credit) + "</div>" : "") + (n ? '<div class="n">' + n + "</div>" : "") + "</div>";
+// Draws a slide as HTML from its plan (slide-design.js). Sizes are in cqw (1% of
+// the slide's width), so the same HTML works for thumbnails, presenting and printing.
+const pc = (v, of) => +(v / of * 100).toFixed(3) + "%";
+const cq = (pt) => +(pt / 9.6).toFixed(3) + "cqw";
+const pos = (it) => "left:" + pc(it.x, D.W) + ";top:" + pc(it.y, D.H) + ";width:" + pc(it.w, D.W) + ";height:" + pc(it.h, D.H) + ";";
+function itemHtml(it, url) {
+  if (it.kind === "rect") {
+    const r = it.ellipse ? "50%" : it.round ? cq(Math.min(it.w, it.h) * 0.08) : "0";
+    return '<div class="sx" style="' + pos(it) + (it.alpha === 0 ? "" : "background:#" + it.fill + ";") + "border-radius:" + r + ";" +
+      (it.alpha && it.alpha < 1 ? "opacity:" + it.alpha + ";" : "") + (it.line ? "border:" + cq(2) + " solid #" + it.line + ";box-sizing:border-box;" : "") + '"></div>';
+  }
+  if (it.kind === "arrow") {
+    return '<div class="sx" style="' + pos(it) + (it.rot ? "transform:rotate(" + it.rot + "deg);" : "") + '"><svg viewBox="0 0 100 100" preserveAspectRatio="none" width="100%" height="100%">' +
+      '<polygon points="0,25 55,25 55,0 100,50 55,100 55,75 0,75" fill="#' + it.fill + '"/></svg></div>';
+  }
+  if (it.kind === "image") return url ? '<div class="sx si" style="' + pos(it) + '"><img src="' + escHtml(url) + '" alt=""></div>' : "";
+  if (it.kind !== "text") return "";
+  const just = {t: "flex-start", ctr: "center", b: "flex-end"}[it.anchor] || "flex-start";
+  return '<div class="sx st" style="' + pos(it) + "justify-content:" + just + ";text-align:" + ({l: "left", ctr: "center", r: "right"}[it.align] || "left") + '">' +
+    it.paras.map((p) => '<div class="sp" style="font-size:' + cq(p.size) + ";color:#" + p.color + ";font-family:" + (D.FONT_STACKS[p.font] || D.FONT_STACKS.Calibri).replace(/'/g, "&#39;") + ";" +
+      (p.bold ? "font-weight:700;" : "") + (p.italic ? "font-style:italic;" : "") + (p.alpha && p.alpha < 1 ? "opacity:" + p.alpha + ";" : "") +
+      (p.gap ? "margin-top:" + cq(p.gap * p.size) + ";" : "") + (p.align ? "text-align:" + ({l: "left", ctr: "center", r: "right"}[p.align]) + ";" : "") +
+      (p.bullet ? "padding-left:" + cq(p.indent || 0) + ";" : "") + '">' +
+      (p.bullet ? '<span class="sb" style="left:' + cq((p.indent || 0) - 22) + ";color:#" + p.bulletColor + '">' + escHtml(p.bullet) + "</span>" : "") +
+      boldHtml(p.text).replace(/\n/g, "<br>") + "</div>").join("") + "</div>";
 }
-// Shared look for slides: sizes scale with the slide's width, so the same HTML
-// works for thumbnails, presenting and printing.
-export const SLIDE_CSS = ".slide{container-type:inline-size;aspect-ratio:16/9;background:#fff;color:#1c2330;position:relative;overflow:hidden;border-radius:4px;" +
-  "font-family:Calibri,Carlito,'Segoe UI',Arial,sans-serif;box-sizing:border-box;padding:4.5cqw 5cqw;display:flex;flex-direction:column}" +
-  ".slide .t{font-size:5.2cqw;font-weight:700;color:#1e3a8a;line-height:1.15;margin-bottom:2.5cqw;overflow-wrap:anywhere}" +
-  ".slide .b{flex:1;display:flex;gap:3cqw;min-height:0}.slide ul{flex:1;margin:0;padding-left:3.2cqw;font-size:3cqw;line-height:1.35}" +
-  ".slide li{margin:0 0 1.4cqw;overflow-wrap:anywhere}.slide li::marker{color:#2563eb}.slide .i{flex:0 0 46%;display:flex;align-items:center;justify-content:center;min-height:0}" +
-  ".slide.img-only .i{flex:1}.slide img{max-width:100%;max-height:100%;object-fit:contain}" +
-  ".slide.title-slide{justify-content:center;align-items:center;text-align:center}.slide.title-slide .t{font-size:6.4cqw;margin-bottom:2cqw}" +
-  ".slide.title-slide .st{font-size:3cqw;color:#1e3a8a}.slide .n{position:absolute;right:2cqw;bottom:1.5cqw;font-size:1.6cqw;color:#98a2b3}" +
-  ".slide .c{position:absolute;left:5cqw;right:6cqw;bottom:1.4cqw;font-size:1.25cqw;color:#7a8597;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}";
+// ctx: {theme, deckTitle, section, n, preview} (see slideContext). Older callers pass a slide number.
+export function slideHtml(s, url, n, credit, ctx) {
+  ctx = Object.assign({n}, ctx || {});
+  const hasImg = !!url && D.takesImage(s.layout);
+  const plan = D.planSlide(s, ctx.theme, {n: ctx.n, deckTitle: ctx.deckTitle, section: ctx.section, image: hasImg ? {} : null, credit: hasImg ? credit : "", preview: ctx.preview});
+  return '<div class="slide lay-' + escHtml(s.layout) + '" style="background:#' + plan.bg + '">' + plan.items.map((it) => itemHtml(it, url)).join("") + "</div>";
+}
+export const SLIDE_CSS = ".slide{container-type:inline-size;aspect-ratio:16/9;position:relative;overflow:hidden;border-radius:4px;box-sizing:border-box;" +
+  "font-family:Calibri,Carlito,'Segoe UI',Arial,sans-serif;-webkit-print-color-adjust:exact;print-color-adjust:exact}" +
+  ".slide .sx{position:absolute;box-sizing:border-box}.slide .st{display:flex;flex-direction:column;overflow:hidden}" +
+  ".slide .sp{line-height:1.2;position:relative;overflow-wrap:anywhere;white-space:normal}.slide .sb{position:absolute;top:0.1em;font-size:0.62em;line-height:1.9}" +
+  ".slide .si{display:flex;align-items:center;justify-content:center}.slide .si img{max-width:100%;max-height:100%;object-fit:contain;display:block}";
 
 export function deckHtml(deck, urls, withNotes) {
   const credits = {};
   for (const p of deck.pictures || []) credits[p.id] = creditText(p.credit);
-  const pages = deck.slides.map((s, i) => '<section class="pg">' + slideHtml(s, s.image ? urls[s.image] : "", i + 1, credits[s.image]) +
+  const pages = deck.slides.map((s, i) => '<section class="pg">' + slideHtml(s, s.image ? urls[s.image] : "", i + 1, credits[s.image], slideContext(deck, i)) +
     (withNotes && s.notes ? '<div class="notes"><b>Speaker notes:</b> ' + escHtml(s.notes) + "</div>" : "") + "</section>").join("");
   return "<!doctype html><html><head><meta charset=\"utf-8\"><title>" + escHtml(deck.title || "Presentation") + "</title><style>" +
     "@page{size:" + (withNotes ? "A4 portrait;margin:1.5cm" : "297mm 167mm;margin:0") + "}body{margin:0;font-family:Calibri,Carlito,Arial,sans-serif}" +
@@ -452,9 +551,13 @@ export async function cleanUpMedia(assignments, decks) {
   return gone.length;
 }
 
-export const SLIDES_SCHEMA = {type: "object", properties: {slides: {type: "array", minItems: 1, maxItems: MAX_SLIDES, items: {
-  type: "object", properties: {layout: {type: "string", enum: ["title", "content"]}, title: {type: "string"},
-    bullets: {type: "array", items: {type: "string"}}, notes: {type: "string"}, figure: {type: "integer"}, image_query: {type: "string"}}, required: ["title"]}}}, required: ["slides"]};
+const STR = {type: "string"}, STRS = {type: "array", items: STR};
+export const SLIDES_SCHEMA = {type: "object", properties: {theme: {type: "string", enum: Object.keys(D.THEMES)}, slides: {type: "array", minItems: 1, maxItems: MAX_SLIDES, items: {
+  type: "object", properties: {layout: {type: "string", enum: ["title", "section", "bullets", "two_column", "diagram", "stats", "quote", "picture", "closing"]}, title: STR, subtitle: STR,
+    bullets: STRS, left_heading: STR, left: STRS, right_heading: STR, right: STRS,
+    diagram: {type: "object", properties: {type: {type: "string", enum: D.DIAGRAMS.map((d) => d.id)}, items: {type: "array", items: {type: "object", properties: {label: STR, detail: STR}, required: ["label"]}}}},
+    stats: {type: "array", items: {type: "object", properties: {value: STR, label: STR}, required: ["value"]}},
+    quote: STR, attribution: STR, caption: STR, notes: STR, figure: {type: "integer"}, image_query: STR}, required: ["layout", "title"]}}}, required: ["slides"]};
 
 // --------------------------------------------------------- picture search ---
 // Picture libraries the browser is allowed to search directly (they send CORS

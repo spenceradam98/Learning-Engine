@@ -4,6 +4,7 @@
 // JPEG bytes (media.js converts anything else when you add it).
 
 import {makeZip} from "./engine.js";
+import * as D from "./slide-design.js";
 
 const NS_A = "http://schemas.openxmlformats.org/drawingml/2006/main";
 const NS_R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -148,60 +149,156 @@ export function makeDocx(doc) {
 }
 
 // ------------------------------------------------------------- PowerPoint ---
-// deck: {title, slides: [{layout: "title"|"content", title, bullets: [..], notes, credit, image: {type, data, w, h, caption} | null}]}
+// deck: {title, theme: a theme id or object (slide-design.js), slides: [slide (see media.js blankSlide),
+//   with image: {type, data, w, h, caption} | null and credit: "..."]}
+// Each slide is drawn from the same plan as the app's preview (slide-design.js),
+// as real PowerPoint shapes: titles and points are placeholders, so they show in
+// PowerPoint's outline and can be edited, and diagrams are shapes and arrows.
 const SLIDE_W = 12192000, SLIDE_H = 6858000;  // 16:9
+const PT = 12700;  // EMU per point
 const P_NS = 'xmlns:a="' + NS_A + '" xmlns:r="' + NS_R + '" xmlns:p="' + NS_P + '"';
 const GRP = '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>';
 const CLR_MAP = '<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>';
-const BOX = {title: [609600, 365125, 10972800, 1325563], body: [609600, 1825625, 10972800, 4351338],
-  ctrTitle: [914400, 2130425, 10363200, 1470025], subTitle: [1828800, 3886200, 8534400, 1752600]};
-const xfrm = (b) => '<a:xfrm><a:off x="' + b[0] + '" y="' + b[1] + '"/><a:ext cx="' + b[2] + '" cy="' + b[3] + '"/></a:xfrm>';
+const e = (v) => Math.round(v * PT);
+const xfrm = (b, rot) => "<a:xfrm" + (rot ? ' rot="' + (((Math.round(rot) % 360) + 360) % 360) * 60000 + '"' : "") + '><a:off x="' + b[0] + '" y="' + b[1] + '"/><a:ext cx="' + b[2] + '" cy="' + b[3] + '"/></a:xfrm>';
 const rectGeom = '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>';
+const ptBox = (it) => [e(it.x), e(it.y), Math.max(1, e(it.w)), Math.max(1, e(it.h))];
+const fill = (hex, alpha) => '<a:solidFill><a:srgbClr val="' + hex + '"' + (alpha != null && alpha < 1 ? '><a:alpha val="' + Math.round(alpha * 100000) + '"/></a:srgbClr>' : "/>") + "</a:solidFill>";
+const solidBg = (hex) => '<p:bg><p:bgPr><a:solidFill><a:srgbClr val="' + hex + '"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>';
+const asTheme = (t) => (t && typeof t === "object" ? t : D.getTheme(t));
+const DUMMY_FIELD = "{B6F15528-21DE-4FAA-801E-634DDDAF4B2B}";
 
-function placeholder(id, name, ph, box, paras, bodyPr) {
-  return '<p:sp><p:nvSpPr><p:cNvPr id="' + id + '" name="' + name + '"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr>' + ph + "</p:nvPr></p:nvSpPr>" +
-    "<p:spPr>" + (box ? xfrm(box) + rectGeom : "") + "</p:spPr>" +
-    "<p:txBody>" + (bodyPr || "<a:bodyPr/>") + "<a:lstStyle/>" + (paras || '<a:p><a:endParaRPr lang="en-GB"/></a:p>') + "</p:txBody></p:sp>";
-}
-function aParas(lines, opts) {
-  lines = (lines || []).filter((l) => String(l).trim());
-  if (!lines.length) return '<a:p><a:endParaRPr lang="en-GB" dirty="0"/></a:p>';
-  return lines.map((l) => "<a:p>" + (opts && opts.noBullet ? '<a:pPr marL="0" indent="0"' + (opts.center ? ' algn="ctr"' : "") + '><a:buNone/></a:pPr>' : opts && opts.center ? '<a:pPr algn="ctr"/>' : "") +
-    boldRuns(l).map((r) => '<a:r><a:rPr lang="en-GB"' + (r.bold ? ' b="1"' : "") + ' dirty="0"/><a:t>' + xmlText(r.text) + "</a:t></a:r>").join("") + "</a:p>").join("");
+// Placeholder tags. Which ones each slide layout has decides which a slide may use.
+const PH = {title: '<p:ph type="title"/>', ctrTitle: '<p:ph type="ctrTitle"/>', subTitle: '<p:ph type="subTitle" idx="1"/>',
+  body1: '<p:ph idx="1"/>', body2: '<p:ph idx="2"/>', secBody: '<p:ph type="body" idx="1"/>',
+  ftr: '<p:ph type="ftr" sz="quarter" idx="11"/>', sldNum: '<p:ph type="sldNum" sz="quarter" idx="12"/>'};
+const LAYOUT_FILES = [  // [type, name, placeholders it has]
+  ["title", "Title Slide", ["ctrTitle", "subTitle"]],
+  ["obj", "Title and Content", ["title", "body1", "ftr", "sldNum"]],
+  ["secHead", "Section Header", ["title", "secBody", "ftr", "sldNum"]],
+  ["twoObj", "Two Content", ["title", "body1", "body2", "ftr", "sldNum"]],
+  ["titleOnly", "Title Only", ["title", "ftr", "sldNum"]],
+];
+const LAYOUT_OF = {title: 1, closing: 1, content: 2, section: 3, two_column: 4, picture: 5, stats: 5, diagram: 5, quote: 5};
+function phTag(it, layoutNo) {
+  if (!it.ph) return "";
+  const have = LAYOUT_FILES[layoutNo - 1][2];
+  let key = it.ph;
+  if (key === "body") key = layoutNo === 3 ? "secBody" : layoutNo === 4 ? "body" + (it.idx || 1) : "body1";
+  return have.includes(key) ? PH[key] : "";
 }
 
-function themeXml(name) {
+function runs(p) {
+  const rPr = (bold) => '<a:rPr lang="en-GB" sz="' + Math.round(p.size * 100) + '"' + (bold || p.bold ? ' b="1"' : ' b="0"') + (p.italic ? ' i="1"' : "") + ' dirty="0">' +
+    fill(p.color, p.alpha) + '<a:latin typeface="' + xmlText(p.font || "Calibri") + '"/><a:cs typeface="' + xmlText(p.font || "Calibri") + '"/></a:rPr>';
+  const out = [];
+  String(p.text).split("\n").forEach((line, i) => {
+    if (i) out.push(rPr(false).replace("<a:rPr", "<a:br><a:rPr").replace("</a:rPr>", "</a:rPr></a:br>"));
+    boldRuns(line).forEach((r) => out.push("<a:r>" + rPr(r.bold) + "<a:t>" + xmlText(r.text) + "</a:t></a:r>"));
+  });
+  return out.join("");
+}
+function paraXml(p, box) {
+  const algn = {l: "l", ctr: "ctr", r: "r"}[p.align || box.align] || "l";
+  let pPr = '<a:pPr algn="' + algn + '"' + (p.bullet ? ' marL="' + e(p.indent || 0) + '" indent="' + -e(22) + '"' : ' marL="0" indent="0"') + ">" +
+    '<a:lnSpc><a:spcPct val="100000"/></a:lnSpc><a:spcBef><a:spcPts val="' + Math.round((p.gap || 0) * p.size * 100) + '"/></a:spcBef>';
+  pPr += p.bullet ? '<a:buClr><a:srgbClr val="' + p.bulletColor + '"/></a:buClr><a:buSzPct val="62000"/><a:buFont typeface="Arial"/><a:buChar char="' + xmlText(p.bullet) + '"/>' : "<a:buNone/>";
+  pPr += "</a:pPr>";
+  if (box.ph === "sldNum") return "<a:p>" + pPr + '<a:fld id="' + DUMMY_FIELD + '" type="slidenum">' + runs(p).replace(/^<a:r>|<\/a:r>$/g, "") + "</a:fld></a:p>";
+  return "<a:p>" + pPr + runs(p) + "</a:p>";
+}
+function shapeXml(it, id, layoutNo, rImg, img) {
+  const anchor = {t: "t", ctr: "ctr", b: "b"}[it.anchor] || "t";
+  if (it.kind === "text") {
+    const ph = phTag(it, layoutNo);
+    const nv = '<p:nvSpPr><p:cNvPr id="' + id + '" name="' + xmlText(it.name || (ph ? "Placeholder " : "Text ") + id) + '"/>' +
+      (ph ? '<p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr>' + ph + "</p:nvPr>" : '<p:cNvSpPr txBox="1"/><p:nvPr/>') + "</p:nvSpPr>";
+    return "<p:sp>" + nv + "<p:spPr>" + xfrm(ptBox(it)) + rectGeom + "<a:noFill/></p:spPr>" +
+      '<p:txBody><a:bodyPr wrap="square" lIns="0" tIns="0" rIns="0" bIns="0" anchor="' + anchor + '" rtlCol="0">' + (ph && /title|body/i.test(ph) ? "<a:normAutofit/>" : "<a:noAutofit/>") + "</a:bodyPr><a:lstStyle/>" +
+      it.paras.map((p) => paraXml(p, it)).join("") + "</p:txBody></p:sp>";
+  }
+  if (it.kind === "image") {
+    if (!rImg || !img) return "";
+    const f = fitBox(img.w, img.h, e(it.w), e(it.h));
+    const b = [e(it.x) + Math.round((e(it.w) - f.cx) / 2), e(it.y) + Math.round((e(it.h) - f.cy) / 2), f.cx, f.cy];
+    return '<p:pic><p:nvPicPr><p:cNvPr id="' + id + '" name="Picture ' + id + '" descr="' + xmlText(img.caption || "") + '"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>' +
+      '<p:blipFill><a:blip r:embed="' + rImg + '"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>' + xfrm(b) + rectGeom + "</p:spPr></p:pic>";
+  }
+  const prst = it.kind === "arrow" ? "rightArrow" : it.ellipse ? "ellipse" : it.round ? "roundRect" : "rect";
+  const geom = '<a:prstGeom prst="' + prst + '"><a:avLst>' + (prst === "roundRect" ? '<a:gd name="adj" fmla="val 8000"/>' : "") + "</a:avLst></a:prstGeom>";
+  const fl = it.alpha === 0 ? "<a:noFill/>" : fill(it.fill, it.alpha);
+  const ln = it.line ? '<a:ln w="' + e(2) + '">' + fill(it.line) + "</a:ln>" : "<a:ln><a:noFill/></a:ln>";
+  return '<p:sp><p:nvSpPr><p:cNvPr id="' + id + '" name="' + (it.kind === "arrow" ? "Arrow " : "Shape ") + id + '"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>' +
+    xfrm(ptBox(it), it.rot) + geom + fl + ln + "</p:spPr></p:sp>";
+}
+function slideXml(s, rImg, ctx) {
+  const layoutNo = LAYOUT_OF[s.layout] || 2;
+  const img = rImg ? s.image : null;
+  const plan = D.planSlide(s, ctx.theme, {n: ctx.n, deckTitle: ctx.deckTitle, section: ctx.section, image: img, credit: img ? s.credit : ""});
+  const tree = plan.items.map((it, k) => shapeXml(it, k + 2, layoutNo, rImg, img)).join("");
+  return XML_HEAD + "<p:sld " + P_NS + "><p:cSld>" + solidBg(plan.bg) + "<p:spTree>" + GRP + tree + "</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>";
+}
+
+// The theme, master and layouts carry the deck's colours and fonts, so a slide
+// added in PowerPoint matches the rest.
+function themeXml(name, th) {
   const solid = '<a:solidFill><a:schemeClr val="phClr"/></a:solidFill>';
-  const accents = ["2563EB", "0F766E", "B45309", "7C3AED", "BE123C", "15803D"];
-  return XML_HEAD + '<a:theme xmlns:a="' + NS_A + '" name="' + name + '"><a:themeElements>' +
-    '<a:clrScheme name="Learning Engine"><a:dk1><a:srgbClr val="1C2330"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1>' +
-    '<a:dk2><a:srgbClr val="1E3A8A"/></a:dk2><a:lt2><a:srgbClr val="EEF2F8"/></a:lt2>' +
+  const accents = [th.accent, th.accent2, th.head, th.muted, "BE123C", "15803D"];
+  const dark = D.isDarkTheme(th);
+  return XML_HEAD + '<a:theme xmlns:a="' + NS_A + '" name="' + xmlText(name) + '"><a:themeElements>' +
+    '<a:clrScheme name="' + xmlText(th.name) + '"><a:dk1><a:srgbClr val="' + (dark ? th.bg : th.text) + '"/></a:dk1><a:lt1><a:srgbClr val="' + (dark ? th.text : th.bg) + '"/></a:lt1>' +
+    '<a:dk2><a:srgbClr val="' + th.dark + '"/></a:dk2><a:lt2><a:srgbClr val="' + th.soft + '"/></a:lt2>' +
     accents.map((c, i) => "<a:accent" + (i + 1) + '><a:srgbClr val="' + c + '"/></a:accent' + (i + 1) + ">").join("") +
-    '<a:hlink><a:srgbClr val="2563EB"/></a:hlink><a:folHlink><a:srgbClr val="7C3AED"/></a:folHlink></a:clrScheme>' +
-    '<a:fontScheme name="Learning Engine"><a:majorFont><a:latin typeface="Calibri"/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont>' +
-    '<a:minorFont><a:latin typeface="Calibri"/><a:ea typeface=""/><a:cs typeface=""/></a:minorFont></a:fontScheme>' +
+    '<a:hlink><a:srgbClr val="' + th.accent + '"/></a:hlink><a:folHlink><a:srgbClr val="' + th.accent2 + '"/></a:folHlink></a:clrScheme>' +
+    '<a:fontScheme name="' + xmlText(th.name) + '"><a:majorFont><a:latin typeface="' + xmlText(th.headFont) + '"/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont>' +
+    '<a:minorFont><a:latin typeface="' + xmlText(th.bodyFont) + '"/><a:ea typeface=""/><a:cs typeface=""/></a:minorFont></a:fontScheme>' +
     '<a:fmtScheme name="Learning Engine"><a:fillStyleLst>' + solid + solid + solid + "</a:fillStyleLst><a:lnStyleLst>" +
     [6350, 12700, 19050].map((w) => '<a:ln w="' + w + '">' + solid + "</a:ln>").join("") + "</a:lnStyleLst>" +
     "<a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst>" +
     "<a:bgFillStyleLst>" + solid + solid + solid + "</a:bgFillStyleLst></a:fmtScheme></a:themeElements><a:objectDefaults/><a:extraClrSchemeLst/></a:theme>";
 }
-const SLIDE_MASTER = XML_HEAD + "<p:sldMaster " + P_NS + '><p:cSld><p:bg><p:bgRef idx="1001"><a:schemeClr val="bg1"/></p:bgRef></p:bg><p:spTree>' + GRP +
-  placeholder(2, "Title Placeholder 1", '<p:ph type="title"/>', BOX.title, '<a:p><a:r><a:rPr lang="en-GB"/><a:t>Click to edit the title</a:t></a:r></a:p>', '<a:bodyPr anchor="b"><a:normAutofit/></a:bodyPr>') +
-  placeholder(3, "Text Placeholder 2", '<p:ph type="body" idx="1"/>', BOX.body, '<a:p><a:r><a:rPr lang="en-GB"/><a:t>Click to edit the text</a:t></a:r></a:p>', "<a:bodyPr><a:normAutofit/></a:bodyPr>") +
-  "</p:spTree></p:cSld>" + CLR_MAP +
-  '<p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/><p:sldLayoutId id="2147483650" r:id="rId2"/></p:sldLayoutIdLst>' +
-  '<p:txStyles><p:titleStyle><a:lvl1pPr algn="l"><a:spcBef><a:spcPct val="0"/></a:spcBef><a:buNone/><a:defRPr sz="4000" b="1"><a:solidFill><a:schemeClr val="tx2"/></a:solidFill><a:latin typeface="+mj-lt"/></a:defRPr></a:lvl1pPr></p:titleStyle>' +
-  '<p:bodyStyle><a:lvl1pPr marL="342900" indent="-342900" algn="l"><a:spcBef><a:spcPts val="1200"/></a:spcBef><a:buClr><a:schemeClr val="accent1"/></a:buClr><a:buFont typeface="Arial"/><a:buChar char="&#8226;"/>' +
-  '<a:defRPr sz="2600"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill><a:latin typeface="+mn-lt"/></a:defRPr></a:lvl1pPr></p:bodyStyle>' +
-  '<p:otherStyle><a:lvl1pPr><a:defRPr sz="1800"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill><a:latin typeface="+mn-lt"/></a:defRPr></a:lvl1pPr></p:otherStyle></p:txStyles></p:sldMaster>';
-const LAYOUT_TITLE = XML_HEAD + "<p:sldLayout " + P_NS + ' type="title" preserve="1"><p:cSld name="Title Slide"><p:spTree>' + GRP +
-  placeholder(2, "Title 1", '<p:ph type="ctrTitle"/>', BOX.ctrTitle, null, '<a:bodyPr anchor="b"><a:normAutofit/></a:bodyPr>').replace("<a:lstStyle/>", '<a:lstStyle><a:lvl1pPr algn="ctr"><a:defRPr sz="4800"/></a:lvl1pPr></a:lstStyle>') +
-  placeholder(3, "Subtitle 2", '<p:ph type="subTitle" idx="1"/>', BOX.subTitle, null, "<a:bodyPr><a:normAutofit/></a:bodyPr>")
-    .replace("<a:lstStyle/>", '<a:lstStyle><a:lvl1pPr marL="0" indent="0" algn="ctr"><a:buNone/><a:defRPr sz="2400"><a:solidFill><a:schemeClr val="tx2"/></a:solidFill></a:defRPr></a:lvl1pPr></a:lstStyle>') +
-  '</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>';
-const LAYOUT_CONTENT = XML_HEAD + "<p:sldLayout " + P_NS + ' type="obj" preserve="1"><p:cSld name="Title and Content"><p:spTree>' + GRP +
-  placeholder(2, "Title 1", '<p:ph type="title"/>', null) + placeholder(3, "Content Placeholder 2", '<p:ph idx="1"/>', null) +
-  '</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>';
+function placeholder(id, name, ph, box, paras, bodyPr, lst) {
+  return '<p:sp><p:nvSpPr><p:cNvPr id="' + id + '" name="' + name + '"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr>' + ph + "</p:nvPr></p:nvSpPr>" +
+    "<p:spPr>" + (box ? xfrm(box) + rectGeom : "") + "</p:spPr>" +
+    "<p:txBody>" + (bodyPr || "<a:bodyPr/>") + (lst || "<a:lstStyle/>") + (paras || '<a:p><a:endParaRPr lang="en-GB"/></a:p>') + "</p:txBody></p:sp>";
+}
+const pBox = (x, y, w, h) => [e(x), e(y), e(w), e(h)];
+const BOXES = {title: pBox(56, 30, 848, 92), body1: pBox(56, 160, 848, 320), body2: pBox(492, 160, 412, 320), ctrTitle: pBox(96, 92, 700, 168), subTitle: pBox(96, 276, 640, 120),
+  secBody: pBox(80, 328, 640, 120), ftr: pBox(56, 506, 560, 18), sldNum: pBox(844, 506, 80, 18)};
+function lvl(size, color, font, extra) {
+  return '<a:lstStyle><a:lvl1pPr ' + (extra || "") + '><a:defRPr sz="' + size * 100 + '">' + fill(color) + '<a:latin typeface="' + xmlText(font) + '"/></a:defRPr></a:lvl1pPr></a:lstStyle>';
+}
+function masterXml(th) {
+  const body = '<a:lvl1pPr marL="' + e(26) + '" indent="' + -e(22) + '" algn="l"><a:spcBef><a:spcPts val="1200"/></a:spcBef><a:buClr><a:srgbClr val="' + th.accent + '"/></a:buClr><a:buSzPct val="62000"/><a:buFont typeface="Arial"/><a:buChar char="&#9632;"/>' +
+    '<a:defRPr sz="2400">' + fill(th.text) + '<a:latin typeface="+mn-lt"/></a:defRPr></a:lvl1pPr>' +
+    '<a:lvl2pPr marL="' + e(52) + '" indent="' + -e(22) + '" algn="l"><a:spcBef><a:spcPts val="400"/></a:spcBef><a:buClr><a:srgbClr val="' + th.muted + '"/></a:buClr><a:buFont typeface="Arial"/><a:buChar char="&#8211;"/>' +
+    '<a:defRPr sz="2000">' + fill(th.muted) + '<a:latin typeface="+mn-lt"/></a:defRPr></a:lvl2pPr>';
+  return XML_HEAD + "<p:sldMaster " + P_NS + "><p:cSld>" + solidBg(th.bg) + "<p:spTree>" + GRP +
+    placeholder(2, "Title Placeholder 1", PH.title, BOXES.title, '<a:p><a:r><a:rPr lang="en-GB"/><a:t>Click to edit the title</a:t></a:r></a:p>', '<a:bodyPr anchor="b" lIns="0" tIns="0" rIns="0" bIns="0"><a:normAutofit/></a:bodyPr>') +
+    placeholder(3, "Text Placeholder 2", '<p:ph type="body" idx="1"/>', BOXES.body1, '<a:p><a:r><a:rPr lang="en-GB"/><a:t>Click to edit the text</a:t></a:r></a:p>', '<a:bodyPr lIns="0" tIns="0" rIns="0" bIns="0"><a:normAutofit/></a:bodyPr>') +
+    placeholder(4, "Footer Placeholder 3", PH.ftr, BOXES.ftr, null, '<a:bodyPr anchor="ctr" lIns="0" tIns="0" rIns="0" bIns="0"/>', lvl(10, th.muted, th.bodyFont)) +
+    placeholder(5, "Slide Number Placeholder 4", PH.sldNum, BOXES.sldNum, '<a:p><a:pPr algn="r"/><a:fld id="' + DUMMY_FIELD + '" type="slidenum"><a:rPr lang="en-GB"/><a:t>&#8249;#&#8250;</a:t></a:fld></a:p>',
+      '<a:bodyPr anchor="ctr" lIns="0" tIns="0" rIns="0" bIns="0"/>', lvl(11, th.muted, th.bodyFont, 'algn="r"')) +
+    "</p:spTree></p:cSld>" + CLR_MAP +
+    '<p:sldLayoutIdLst>' + LAYOUT_FILES.map((l, i) => '<p:sldLayoutId id="' + (2147483649 + i) + '" r:id="rId' + (i + 1) + '"/>').join("") + "</p:sldLayoutIdLst>" +
+    '<p:txStyles><p:titleStyle><a:lvl1pPr algn="l"><a:spcBef><a:spcPct val="0"/></a:spcBef><a:buNone/><a:defRPr sz="3600" b="1">' + fill(th.head) + '<a:latin typeface="+mj-lt"/></a:defRPr></a:lvl1pPr></p:titleStyle>' +
+    "<p:bodyStyle>" + body + "</p:bodyStyle>" +
+    '<p:otherStyle><a:lvl1pPr><a:defRPr sz="1800">' + fill(th.text) + '<a:latin typeface="+mn-lt"/></a:defRPr></a:lvl1pPr></p:otherStyle></p:txStyles></p:sldMaster>';
+}
+function layoutXml(i, th) {
+  const [type, name, phs] = LAYOUT_FILES[i];
+  const darkBg = type === "title" || type === "secHead";
+  const shapes = phs.map((k, j) => {
+    let lst = "", body = '<a:bodyPr lIns="0" tIns="0" rIns="0" bIns="0"><a:normAutofit/></a:bodyPr>';
+    if (k === "ctrTitle") { lst = lvl(50, th.onDark, th.headFont, 'algn="l"'); body = '<a:bodyPr anchor="b" lIns="0" tIns="0" rIns="0" bIns="0"><a:normAutofit/></a:bodyPr>'; }
+    else if (k === "subTitle" || k === "secBody") lst = lvl(22, th.darkSub, th.bodyFont, 'marL="0" indent="0"').replace("<a:defRPr", "<a:buNone/><a:defRPr");
+    else if (k === "title" && darkBg) lst = lvl(46, th.onDark, th.headFont);
+    const box = type === "twoObj" && k === "body1" ? pBox(56, 160, 412, 320) : type === "secHead" && k === "title" ? pBox(80, 120, 640, 170) : BOXES[k];
+    return placeholder(j + 2, name + " " + (j + 1), PH[k], box, null, body, lst || undefined);
+  }).join("");
+  return XML_HEAD + "<p:sldLayout " + P_NS + ' type="' + type + '" preserve="1"><p:cSld name="' + name + '">' + (darkBg ? solidBg(th.dark) : "") + "<p:spTree>" + GRP + shapes +
+    '</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>';
+}
 const NOTES_BOX = {img: [685800, 1143000, 5486400, 3086100], body: [685800, 4400550, 5486400, 3600450]};
 const NOTES_MASTER = XML_HEAD + "<p:notesMaster " + P_NS + '><p:cSld><p:bg><p:bgRef idx="1001"><a:schemeClr val="bg1"/></p:bgRef></p:bg><p:spTree>' + GRP +
   '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Slide Image Placeholder 1"/><p:cNvSpPr><a:spLocks noGrp="1" noRot="1" noChangeAspect="1"/></p:cNvSpPr><p:nvPr><p:ph type="sldImg" idx="2"/></p:nvPr></p:nvSpPr>' +
@@ -215,49 +312,36 @@ const DEFAULT_TEXT_STYLE = "<p:defaultTextStyle>" + [0, 1, 2, 3, 4].map((i) => "
   '" algn="l" defTabSz="914400" rtl="0" eaLnBrk="1" latinLnBrk="0" hangingPunct="1"><a:defRPr sz="1800" kern="1200"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill>' +
   '<a:latin typeface="+mn-lt"/><a:ea typeface="+mn-ea"/><a:cs typeface="+mn-cs"/></a:defRPr></a:lvl' + (i + 1) + "pPr>").join("") + "</p:defaultTextStyle>";
 
-function slideXml(s, rImg) {
-  let tree;
-  if (s.layout === "title") {
-    tree = placeholder(2, "Title 1", '<p:ph type="ctrTitle"/>', null, aParas([s.title || " "], {center: true})) +
-      placeholder(3, "Subtitle 2", '<p:ph type="subTitle" idx="1"/>', null, aParas(s.bullets, {noBullet: true, center: true}));
-  } else {
-    const bullets = (s.bullets || []).filter((b) => String(b).trim());
-    tree = placeholder(2, "Title 1", '<p:ph type="title"/>', null, aParas([s.title || " "]));
-    let imgBox = BOX.body;
-    if (bullets.length || !rImg) {
-      const bodyBox = rImg ? [BOX.body[0], BOX.body[1], 5791200, BOX.body[3]] : null;
-      tree += placeholder(3, "Content Placeholder 2", '<p:ph idx="1"/>', bodyBox, aParas(bullets), "<a:bodyPr><a:normAutofit/></a:bodyPr>");
-      imgBox = [6553200, BOX.body[1], 5029200, BOX.body[3]];
-    }
-    if (rImg) {
-      const fit = fitBox(s.image.w, s.image.h, imgBox[2], imgBox[3]);
-      const box = [imgBox[0] + Math.round((imgBox[2] - fit.cx) / 2), imgBox[1] + Math.round((imgBox[3] - fit.cy) / 2), fit.cx, fit.cy];
-      tree += '<p:pic><p:nvPicPr><p:cNvPr id="4" name="Picture 3" descr="' + xmlText(s.image.caption || "") + '"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>' +
-        '<p:blipFill><a:blip r:embed="' + rImg + '"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>' + xfrm(box) + rectGeom + "</p:spPr></p:pic>";
-    }
-    if (rImg && s.credit) {
-      tree += '<p:sp><p:nvSpPr><p:cNvPr id="5" name="Picture credit"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr>' + xfrm([609600, 6309360, 10972800, 320040]) + rectGeom +
-        '<a:noFill/></p:spPr><p:txBody><a:bodyPr wrap="square" lIns="0" tIns="0" rIns="0" bIns="0"><a:normAutofit/></a:bodyPr><a:lstStyle/><a:p><a:r><a:rPr lang="en-GB" sz="900" dirty="0">' +
-        '<a:solidFill><a:srgbClr val="7A8597"/></a:solidFill></a:rPr><a:t>' + xmlText(s.credit) + "</a:t></a:r></a:p></p:txBody></p:sp>";
-    }
-  }
-  return XML_HEAD + "<p:sld " + P_NS + "><p:cSld><p:spTree>" + GRP + tree + "</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>";
+function aParas(lines) {
+  if (!lines.length) return '<a:p><a:endParaRPr lang="en-GB" dirty="0"/></a:p>';
+  return lines.map((l) => '<a:p><a:pPr marL="0" indent="0"><a:buNone/></a:pPr>' + boldRuns(l).map((r) => '<a:r><a:rPr lang="en-GB"' + (r.bold ? ' b="1"' : "") + ' dirty="0"/><a:t>' + xmlText(r.text) + "</a:t></a:r>").join("") + "</a:p>").join("");
+}
+// Fills in what a slide from an older version (or a test) leaves out.
+function normSlide(s) {
+  const layout = D.layoutId(s.layout), arr = (v) => (Array.isArray(v) ? v.map(String) : []);
+  const out = Object.assign({}, s, {layout, title: String(s.title || ""), subtitle: s.subtitle == null ? "" : String(s.subtitle), bullets: arr(s.bullets), bullets2: arr(s.bullets2),
+    stats: Array.isArray(s.stats) ? s.stats : [], diagram: s.diagram && Array.isArray(s.diagram.items) ? s.diagram : {type: "flow", items: []}});
+  if ((layout === "title" || layout === "section" || layout === "closing") && s.subtitle == null && out.bullets.length) { out.subtitle = out.bullets.join("\n"); out.bullets = []; }
+  if (!D.takesImage(layout)) out.image = null;
+  return out;
 }
 function notesXml(notes) {
   const paras = String(notes || "").split(/\n+/).map((l) => l.trim()).filter(Boolean);
   return XML_HEAD + "<p:notes " + P_NS + "><p:cSld><p:spTree>" + GRP +
     '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Slide Image Placeholder 1"/><p:cNvSpPr><a:spLocks noGrp="1" noRot="1" noChangeAspect="1"/></p:cNvSpPr><p:nvPr><p:ph type="sldImg"/></p:nvPr></p:nvSpPr><p:spPr>' + xfrm(NOTES_BOX.img) + rectGeom + "</p:spPr></p:sp>" +
-    placeholder(3, "Notes Placeholder 2", '<p:ph type="body" idx="1"/>', NOTES_BOX.body, aParas(paras, {noBullet: true})) +
+    placeholder(3, "Notes Placeholder 2", '<p:ph type="body" idx="1"/>', NOTES_BOX.body, aParas(paras)) +
     "</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:notes>";
 }
 
 export function makePptx(deck) {
-  const slides = (deck.slides || []).length ? deck.slides : [{layout: "title", title: deck.title || "Presentation", bullets: []}];
+  const slides = ((deck.slides || []).length ? deck.slides : [{layout: "title", title: deck.title || "Presentation"}]).map(normSlide);
+  const th = asTheme(deck.theme);
+  let section = 0;
   const files = [], over = [], presRels = [["rId1", "slideMaster", "slideMasters/slideMaster1.xml"], ["rId2", "notesMaster", "notesMasters/notesMaster1.xml"],
     ["rId3", "theme", "theme/theme1.xml"], ["rId4", "presProps", "presProps.xml"], ["rId5", "viewProps", "viewProps.xml"], ["rId6", "tableStyles", "tableStyles.xml"]];
   const ct = (part, kind) => over.push([part, "application/vnd.openxmlformats-officedocument." + kind]);
   slides.forEach((s, i) => {
-    const n = i + 1, slideRels = [["rId1", "slideLayout", "../slideLayouts/slideLayout" + (s.layout === "title" ? 1 : 2) + ".xml"],
+    const n = i + 1, slideRels = [["rId1", "slideLayout", "../slideLayouts/slideLayout" + (LAYOUT_OF[s.layout] || 2) + ".xml"],
       ["rId2", "notesSlide", "../notesSlides/notesSlide" + n + ".xml"]];
     let rImg = null;
     if (s.image && s.image.data) {
@@ -266,7 +350,8 @@ export function makePptx(deck) {
       slideRels.push(["rId3", "image", "../media/" + name]);
       rImg = "rId3";
     }
-    files.push({path: "ppt/slides/slide" + n + ".xml", text: slideXml(s, rImg)});
+    if (s.layout === "section") section++;
+    files.push({path: "ppt/slides/slide" + n + ".xml", text: slideXml(s, rImg, {theme: th, n, section, deckTitle: i ? deck.title || "" : ""})});
     files.push({path: "ppt/slides/_rels/slide" + n + ".xml.rels", text: rels(slideRels)});
     files.push({path: "ppt/notesSlides/notesSlide" + n + ".xml", text: notesXml(s.notes)});
     files.push({path: "ppt/notesSlides/_rels/notesSlide" + n + ".xml.rels", text: rels([["rId1", "notesMaster", "../notesMasters/notesMaster1.xml"], ["rId2", "slide", "../slides/slide" + n + ".xml"]])});
@@ -280,8 +365,7 @@ export function makePptx(deck) {
     '<p:sldSz cx="' + SLIDE_W + '" cy="' + SLIDE_H + '"/><p:notesSz cx="6858000" cy="9144000"/>' + DEFAULT_TEXT_STYLE + "</p:presentation>";
   ct("/ppt/presentation.xml", "presentationml.presentation.main+xml");
   ct("/ppt/slideMasters/slideMaster1.xml", "presentationml.slideMaster+xml");
-  ct("/ppt/slideLayouts/slideLayout1.xml", "presentationml.slideLayout+xml");
-  ct("/ppt/slideLayouts/slideLayout2.xml", "presentationml.slideLayout+xml");
+  LAYOUT_FILES.forEach((l, i) => ct("/ppt/slideLayouts/slideLayout" + (i + 1) + ".xml", "presentationml.slideLayout+xml"));
   ct("/ppt/notesMasters/notesMaster1.xml", "presentationml.notesMaster+xml");
   ct("/ppt/theme/theme1.xml", "theme+xml");
   ct("/ppt/theme/theme2.xml", "theme+xml");
@@ -298,15 +382,13 @@ export function makePptx(deck) {
     {path: "ppt/presProps.xml", text: XML_HEAD + "<p:presentationPr " + P_NS + "/>"},
     {path: "ppt/viewProps.xml", text: XML_HEAD + "<p:viewPr " + P_NS + '><p:gridSpacing cx="76200" cy="76200"/></p:viewPr>'},
     {path: "ppt/tableStyles.xml", text: XML_HEAD + '<a:tblStyleLst xmlns:a="' + NS_A + '" def="{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}"/>'},
-    {path: "ppt/slideMasters/slideMaster1.xml", text: SLIDE_MASTER},
-    {path: "ppt/slideMasters/_rels/slideMaster1.xml.rels", text: rels([["rId1", "slideLayout", "../slideLayouts/slideLayout1.xml"], ["rId2", "slideLayout", "../slideLayouts/slideLayout2.xml"], ["rId3", "theme", "../theme/theme1.xml"]])},
-    {path: "ppt/slideLayouts/slideLayout1.xml", text: LAYOUT_TITLE},
-    {path: "ppt/slideLayouts/_rels/slideLayout1.xml.rels", text: rels([["rId1", "slideMaster", "../slideMasters/slideMaster1.xml"]])},
-    {path: "ppt/slideLayouts/slideLayout2.xml", text: LAYOUT_CONTENT},
-    {path: "ppt/slideLayouts/_rels/slideLayout2.xml.rels", text: rels([["rId1", "slideMaster", "../slideMasters/slideMaster1.xml"]])},
+    {path: "ppt/slideMasters/slideMaster1.xml", text: masterXml(th)},
+    {path: "ppt/slideMasters/_rels/slideMaster1.xml.rels", text: rels(LAYOUT_FILES.map((l, i) => ["rId" + (i + 1), "slideLayout", "../slideLayouts/slideLayout" + (i + 1) + ".xml"])
+      .concat([["rId" + (LAYOUT_FILES.length + 1), "theme", "../theme/theme1.xml"]]))},
     {path: "ppt/notesMasters/notesMaster1.xml", text: NOTES_MASTER},
     {path: "ppt/notesMasters/_rels/notesMaster1.xml.rels", text: rels([["rId1", "theme", "../theme/theme2.xml"]])},
-    {path: "ppt/theme/theme1.xml", text: themeXml("Learning Engine")},
-    {path: "ppt/theme/theme2.xml", text: themeXml("Learning Engine Notes")},
-  ].concat(files));
+    {path: "ppt/theme/theme1.xml", text: themeXml("Learning Engine " + th.name, th)},
+    {path: "ppt/theme/theme2.xml", text: themeXml("Learning Engine Notes", D.THEMES.classic)},
+  ].concat(LAYOUT_FILES.flatMap((l, i) => [{path: "ppt/slideLayouts/slideLayout" + (i + 1) + ".xml", text: layoutXml(i, th)},
+    {path: "ppt/slideLayouts/_rels/slideLayout" + (i + 1) + ".xml.rels", text: rels([["rId1", "slideMaster", "../slideMasters/slideMaster1.xml"]])}]), files));
 }

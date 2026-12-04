@@ -197,6 +197,16 @@ Inside a module, the **Topics** section lets you split the module into the areas
   - In a class, **Add these notes to a topic** copies the class notes to the end of a topic's notes.
 - Topics are in your backups and in **Download this folder**, under `Topics`, one file per topic in tab order.
 
+## Making slides
+
+The **Slides** tab (and an assignment's presentation) makes designed slides, like a PowerPoint deck, not just text boxes:
+
+- **Layouts:** title slide, section headers, title and points (with sub-points), two columns, diagrams, key numbers, quotes, big pictures and a closing slide. The AI picks the layout that suits each slide, and you can change any slide's layout yourself.
+- **Diagrams:** the AI draws a flow (steps or a signal chain), cycle, tree, layers or timeline when one helps. They're real shapes and arrows, so you can edit them in the app or in PowerPoint.
+- **Designs:** seven colour themes with matching fonts. The AI suggests one, and **Design** at the top changes the whole deck.
+- **Pictures:** the AI suggests a picture where one helps and finds it in free libraries (Openverse and Wikimedia Commons). On any slide you can also search those yourself, open **Google Images** or **Pinterest** in a new tab (copy a picture there, then paste it onto the slide), drag a picture file onto the slide, or **Upload my own**. Google and Pinterest can't be searched inside the app: Pinterest has no public search for other apps, and Google's image search API is closed to new users and shuts down on 1 January 2027.
+- **Download PowerPoint** gives a .pptx that looks the same as the app, with speaker notes, editable titles and points, and the theme's colours and fonts, so new slides you add in PowerPoint match.
+
 ## Classes: turn your teacher's slides into notes
 
 Each module has a **Classes** section, kept apart from its assignments. Add one class at a time: give it a name, add the slides, and click **Make notes**. The AI explains what each slide is getting at, gives a real example, and lists questions your teacher is likely to ask. Under any slide you can type what was said in class (now or later), and the notes include it. Each class keeps its own notes, which you can edit and listen to, and they're in the module's download folder under `Classes`.
