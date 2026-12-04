@@ -144,3 +144,87 @@ test("a downloaded .pptx reads back in as class slides", async () => {
     {layout: "content", title: "One", bullets: ["a **b**", "c"], notes: ""}]});
   assert.deepEqual(await E.readPptx(bytes), ["Fans & brands\nWeek 5\nSpeaker notes: Hello", "One\na b\nc"]);
 });
+
+// ------------------------------------------------------------ designed slides ---
+import * as D from "../../app/slide-design.js";
+
+test("the AI's designed slides keep their layouts, diagrams, numbers and theme", () => {
+  const raw = {theme: "studio", slides: [
+    {layout: "title", title: "Compression", subtitle: "Week 6"},
+    {layout: "bullets", title: "What it does", bullets: ["Turns down loud parts", "- Ratio sets how much", "Evens out levels"], image_query: "compressor"},
+    {layout: "two_column", title: "Comp vs limiter", left_heading: "Compressor", left: ["2:1 to 10:1"], right_heading: "Limiter", right: ["20:1 or more"]},
+    {layout: "diagram", title: "Signal chain", diagram: {type: "flow", items: [{label: "Mic", detail: "sound to signal"}, {label: "Preamp"}, "Compressor"]}},
+    {layout: "stats", title: "Numbers", stats: [{value: "4:1", label: "vocal ratio"}, "10 ms | attack"]},
+    {layout: "quote", quote: "Less is more.", attribution: "Engineers"},
+    {layout: "title", title: "Part two"},
+    {layout: "diagram", title: "Too small", diagram: {type: "cycle", items: [{label: "Only one"}]}},
+    {layout: "picture", title: "A console", caption: "Faders up", image_query: "mixing console"},
+    {layout: "closing", title: "Questions?"},
+  ]};
+  const s = M.validateSlides(raw);
+  assert.equal(M.deckTheme(raw), "studio");
+  assert.deepEqual(s.map((x) => x.layout), ["title", "content", "two_column", "diagram", "stats", "quote", "section", "content", "picture", "closing"]);
+  assert.equal(s[0].subtitle, "Week 6");
+  assert.deepEqual(s[1].bullets, ["Turns down loud parts", "  Ratio sets how much", "Evens out levels"]);
+  assert.equal(s[2].heading2, "Limiter");
+  assert.deepEqual(s[2].bullets2, ["20:1 or more"]);
+  assert.deepEqual(s[3].diagram.items.map((x) => x.label), ["Mic", "Preamp", "Compressor"]);
+  assert.deepEqual(s[4].stats[1], {value: "10 ms", label: "attack"});
+  assert.equal(s[5].title, "Less is more.");
+  assert.equal(s[5].subtitle, "Engineers");
+  assert.deepEqual(s[7].bullets, ["Only one"]);
+  assert.equal(s[8].subtitle, "Faders up");
+  assert.match(M.deckText({slides: s}), /Diagram \(flow\): Mic \(sound to signal\) → Preamp → Compressor/);
+  assert.equal(M.deckTheme({theme: "nope"}), "");
+});
+
+test("old decks still open: a title slide's subtitle moves out of its bullets", () => {
+  const d = M.cleanDeck({title: "Old", slides: [{layout: "title", title: "Old", bullets: ["Course"]}, {layout: "content", title: "A", bullets: ["x"]}]});
+  assert.equal(d.slides[0].subtitle, "Course");
+  assert.deepEqual(d.slides[0].bullets, []);
+  assert.equal(d.theme, "");
+  assert.equal(D.getTheme(d.theme), D.THEMES.classic);
+});
+
+test("every layout and diagram is planned inside the slide, and drawn as HTML", () => {
+  const base = {title: "A title", subtitle: "Sub", bullets: ["One", "  sub", "Two"], heading: "L", heading2: "R", bullets2: ["Three"],
+    stats: [{value: "4:1", label: "ratio"}, {value: "10 ms", label: "attack"}], image: "", image_query: ""};
+  for (const th of Object.keys(D.THEMES)) for (const l of D.LAYOUTS) for (const dg of D.DIAGRAMS) {
+    const s = Object.assign({}, base, {layout: l.id, diagram: {type: dg.id, items: [{label: "Mic", detail: "in"}, {label: "Pre"}, {label: "Comp"}, {label: "EQ"}]}});
+    const plan = D.planSlide(s, th, {n: 3, deckTitle: "Deck", section: 1, image: D.takesImage(l.id) ? {w: 4, h: 3} : null, credit: "c"});
+    assert.match(plan.bg, /^[0-9A-F]{6}$/);
+    for (const it of plan.items) {
+      assert.ok(it.x >= -100 && it.y >= -100 && it.x + it.w <= D.W + 100 && it.y + it.h <= D.H + 1, l.id + " " + dg.id + " " + JSON.stringify(it));
+      if (it.kind === "text") it.paras.forEach((p) => assert.ok(p.size >= 8 && /^[0-9A-F]{6}$/.test(p.color), l.id));
+    }
+    if (l.id !== "diagram" && dg.id !== "flow") continue;
+    const html = M.slideHtml(s, "blob:x", 3, "credit", {theme: th});
+    assert.match(html, /class="slide lay-/);
+  }
+  assert.ok(D.fitSize([{text: "a much longer line of text that needs to wrap a few times over"}], 200, 60, 40, 8) < D.fitSize([{text: "short"}], 200, 60, 40, 8));
+  assert.equal(D.layoutId("comparison"), "two_column");
+  assert.equal(D.diagramId("signal chain"), "flow");
+});
+
+test("a designed .pptx has the theme, five slide layouts, diagram shapes and editable placeholders", async () => {
+  const slides = M.validateSlides({slides: [
+    {layout: "title", title: "Deck", subtitle: "Week 6", notes: "Hi"},
+    {layout: "section", title: "Part one"},
+    {layout: "diagram", title: "Chain", diagram: {type: "cycle", items: [{label: "Listen"}, {label: "Adjust"}, {label: "Compare"}]}},
+    {layout: "two_column", title: "Versus", left_heading: "A", left: ["a1"], right_heading: "B", right: ["b1"]},
+    {layout: "stats", title: "Numbers", stats: [{value: "4:1", label: "ratio"}]},
+  ]});
+  const bytes = O.makePptx({title: "Deck", theme: "forest", slides});
+  const names = unzipNames(bytes), text = Buffer.from(bytes).toString("utf8");
+  for (let i = 1; i <= 5; i++) assert.ok(names.includes("ppt/slideLayouts/slideLayout" + i + ".xml"), "layout " + i);
+  assert.match(text, /<p:cSld name="Section Header">/);
+  assert.match(text, /srgbClr val="16A34A"/);            // forest accent
+  assert.match(text, /typeface="Cambria"/);               // forest heading font
+  assert.match(text, /prst="rightArrow"/);                // diagram arrows
+  assert.match(text, /<p:ph type="ctrTitle"\/>/);
+  assert.match(text, /<p:ph idx="2"\/>/);                 // second column
+  assert.match(text, /type="slidenum"/);
+  const back = await E.readPptx(bytes);
+  assert.equal(back[0], "Deck\nWeek 6\nSpeaker notes: Hi");
+  assert.match(back[2], /^Chain\nListen\nAdjust\nCompare/);
+});
