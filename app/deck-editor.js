@@ -5,6 +5,7 @@
 
 import * as M from "./media.js";
 import * as O from "./office.js";
+import * as D from "./slide-design.js";
 
 const URLS = new Map();  // picture id -> object URL
 export async function pictureUrl(id) {
@@ -51,7 +52,7 @@ let SHOW = null;
 const $ = (id) => document.getElementById(id);
 function drawShow() {
   const s = SHOW.deck.slides[SHOW.i];
-  $("show-stage").innerHTML = M.slideHtml(s, s.image ? SHOW.urls[s.image] : "", 0, SHOW.credits[s.image]);
+  $("show-stage").innerHTML = M.slideHtml(s, s.image ? SHOW.urls[s.image] : "", SHOW.i + 1, SHOW.credits[s.image], M.slideContext(SHOW.deck, SHOW.i));
   $("show-pos").textContent = (SHOW.i + 1) + " / " + SHOW.deck.slides.length;
   $("show-notes").textContent = s.notes || "(No speaker notes on this slide.)";
 }
@@ -99,7 +100,7 @@ function wireShow() {
 // libraries that need no key. Returns how many slides got one.
 export async function autoPictures(deck, onStep, fetchFn) {
   let added = 0, n = 0;
-  const want = deck.slides.filter((s) => s.layout !== "title" && s.image_query && !s.image);
+  const want = deck.slides.filter((s) => D.takesImage(s.layout) && s.image_query && !s.image);
   const used = new Set();
   for (const s of want) {
     onStep && onStep(++n, want.length);
@@ -161,6 +162,7 @@ export function deckEditor(root, h) {
     const gens = (host.generators || []).map((g, i) => '<button class="btn' + (g.primary ? "" : " secondary") + '" data-gen="' + i + '">' + esc(g.label) + "</button>").join("");
     root.innerHTML = (host.intro || "") +
       '<div class="row"><div><label>Title <span class="saved-at dk-saved"></span></label><input class="dk-title" maxlength="160" placeholder="' + esc(host.defaultTitle ? host.defaultTitle() : "My slides") + '"></div>' +
+      '<div style="flex:0 0 190px"><label>Design</label><select class="dk-theme">' + Object.entries(D.THEMES).map(([k, t]) => '<option value="' + k + '">' + esc(t.name) + "</option>").join("") + "</select></div>" +
       (host.generators && host.generators.length ? '<div style="flex:0 0 150px"><label>Slides</label><select class="dk-n"><option value="">Let the AI decide</option><option>5</option><option>6</option><option>8</option><option>10</option><option>12</option><option>15</option></select></div>' : "") + "</div>" +
       (host.extraControls || "") +
       '<div class="btns">' + gens + '<button class="btn secondary" data-tool="add">Add a slide</button></div>' +
@@ -174,6 +176,7 @@ export function deckEditor(root, h) {
       '<button class="btn secondary" data-tool="clear">Delete all slides</button></div>' +
       '<div class="dk-out out" style="margin-top:16px"></div>';
     q(".dk-title").value = deck.title;
+    q(".dk-theme").value = deck.theme || D.DEFAULT_THEME;
     q(".dk-saved").textContent = deck.slides.length ? "saved" : "";
     render();
   }
@@ -186,20 +189,41 @@ export function deckEditor(root, h) {
     const n = deck.slides.length;
     q(".dk-tools").classList.toggle("hidden", !n);
     q(".dk-slides").innerHTML = deck.slides.map((s, i) => '<div class="dslide" data-i="' + i + '">' +
-      '<div class="dslide-prev" title="Present from this slide" data-act="present">' + M.slideHtml(s, s.image ? urls[s.image] : "", i + 1, cr[s.image]) + "</div>" +
-      '<div class="dslide-edit"><div class="row"><div><label>Slide ' + (i + 1) + ' title</label><input data-f="title" maxlength="160" value="' + esc(s.title) + '"></div>' +
-      '<div style="flex:0 0 150px"><label>Layout</label><select data-f="layout"><option value="content"' + (s.layout === "content" ? " selected" : "") +
-      '>Title and points</option><option value="title"' + (s.layout === "title" ? " selected" : "") + ">Title slide</option></select></div></div>" +
-      "<label>" + (s.layout === "title" ? "Subtitle (one line each)" : "Points (one per line)") + '</label><textarea data-f="bullets" rows="4">' + esc(s.bullets.join("\n")) + "</textarea>" +
-      (s.layout === "title" ? "" : '<label>Picture</label><div class="row pic-row"><div><select data-f="image">' + pictureOptions(s.image) + "</select></div>" +
-        '<div style="flex:0 0 auto" class="btns pic-btns"><button class="btn secondary" data-act="find">Find a picture</button>' +
-        '<label class="btn secondary">Upload my own<input type="file" accept="image/*" data-act="upload" hidden></label></div></div>' +
-        (s.image && cr[s.image] ? '<p class="muted credit">' + esc(cr[s.image]) + "</p>" : "") +
-        (openSearch === i ? searchPanel(s) : "")) +
+      '<div class="dslide-prev" title="Present from this slide" data-act="present">' + M.slideHtml(s, s.image ? urls[s.image] : "", i + 1, cr[s.image], M.slideContext(deck, i, {preview: true})) + "</div>" +
+      '<div class="dslide-edit">' + fieldsHtml(s, i, cr) +
       '<label>Speaker notes</label><textarea data-f="notes" rows="3" placeholder="What you\'ll say on this slide">' + esc(s.notes) + "</textarea>" +
       '<div class="fig-ctl"><button data-act="up"' + (i ? "" : " disabled") + '>↑ Move up</button><button data-act="down"' + (i < n - 1 ? "" : " disabled") + ">↓ Move down</button>" +
       '<button data-act="add">+ Slide after</button><button data-act="dup">Duplicate</button><button data-act="del">Delete</button></div></div></div>').join("") +
       (n ? "" : '<p class="muted">No slides yet.</p>');
+  }
+  // The boxes a slide's layout needs.
+  function fieldsHtml(s, i, cr) {
+    const L = s.layout, input = (f, label, v, ph) => "<label>" + label + '</label><input data-f="' + f + '" maxlength="300" value="' + esc(v) + '"' + (ph ? ' placeholder="' + esc(ph) + '"' : "") + ">";
+    const area = (f, label, v, rows, ph) => "<label>" + label + '</label><textarea data-f="' + f + '" rows="' + rows + '"' + (ph ? ' placeholder="' + esc(ph) + '"' : "") + ">" + esc(v) + "</textarea>";
+    let h = '<div class="row"><div>' + input("title", L === "quote" ? "Slide " + (i + 1) + ": quote or key definition" : "Slide " + (i + 1) + " title", s.title) + "</div>" +
+      '<div style="flex:0 0 170px"><label>Layout</label><select data-f="layout">' + D.LAYOUTS.map((l) => '<option value="' + l.id + '"' + (l.id === L ? " selected" : "") + ">" + esc(l.name) + "</option>").join("") + "</select></div></div>";
+    if (L === "title" || L === "section" || L === "closing") h += area("subtitle", "Subtitle", s.subtitle, 2);
+    else if (L === "quote") h += input("subtitle", "Who said it (or where it's from)", s.subtitle);
+    else if (L === "picture") h += input("subtitle", "Caption", s.subtitle, "One line under the picture");
+    if (L === "content") h += area("bullets", "Points (one per line; start a line with two spaces for a sub-point, use **word** for bold)", s.bullets.join("\n"), 5);
+    if (L === "two_column") h += '<div class="row"><div>' + input("heading", "Left heading", s.heading) + area("bullets", "Left points", s.bullets.join("\n"), 4) + "</div>" +
+      "<div>" + input("heading2", "Right heading", s.heading2) + area("bullets2", "Right points", s.bullets2.join("\n"), 4) + "</div></div>";
+    if (L === "stats") h += area("stats", "Numbers (up to 4, one per line: number | what it means)", M.pairsText(s.stats, "value", "label"), 4, "20 Hz | lowest pitch we can hear");
+    if (L === "diagram") h += '<label>Diagram</label><select data-f="dtype">' + D.DIAGRAMS.map((d) => '<option value="' + d.id + '"' + (d.id === s.diagram.type ? " selected" : "") + ">" + esc(d.name) + "</option>").join("") + "</select>" +
+      area("ditems", "Steps or parts (one per line: name | short detail" + (s.diagram.type === "hierarchy" ? "; the first line is the whole, the rest are its parts" : "") + ")", M.pairsText(s.diagram.items, "label", "detail"), 5, "Microphone | turns sound into a signal");
+    if (D.takesImage(L)) h += '<label>Picture</label><div class="row pic-row"><div><select data-f="image">' + pictureOptions(s.image) + "</select></div></div>" +
+      '<div class="btns pic-btns"><button class="btn secondary" data-act="find">Find a picture</button>' +
+      '<button class="btn secondary" data-act="google">Google Images ↗</button><button class="btn secondary" data-act="pinterest">Pinterest ↗</button>' +
+      '<label class="btn secondary">Upload my own<input type="file" accept="image/*" data-act="upload" hidden></label></div>' +
+      '<p class="muted pic-tip">Found one on Google Images or Pinterest? Right-click it, choose <b>Copy image</b>, then click this slide and press Ctrl+V (⌘V on a Mac). You can also drag a picture file onto the slide.</p>' +
+      (s.image && cr[s.image] ? '<p class="muted credit">' + esc(cr[s.image]) + "</p>" : "") +
+      (openSearch === i ? searchPanel(s) : "");
+    return h;
+  }
+  function openElsewhere(name, s, card) {
+    const box = card && card.querySelector(".ps-q"), query = (box && box.value.trim()) || s.image_query || s.title || deck.title;
+    const site = M.ELSEWHERE.find((x) => x.name === name);
+    if (site) window.open(site.url(query), "_blank", "noopener,noreferrer");
   }
   function searchPanel(s) {
     const key = h.pixabayKey ? h.pixabayKey() : "", query = s.image_query || s.title;
@@ -214,7 +238,7 @@ export function deckEditor(root, h) {
   }
   async function refreshPreview(i) {
     const box = root.querySelector('.dslide[data-i="' + i + '"] .dslide-prev'), s = deck.slides[i];
-    if (box) box.innerHTML = M.slideHtml(s, s.image ? await pictureUrl(s.image) : "", i + 1, credits()[s.image]);
+    if (box) box.innerHTML = M.slideHtml(s, s.image ? await pictureUrl(s.image) : "", i + 1, credits()[s.image], M.slideContext(deck, i, {preview: true}));
   }
   async function addOwnPicture(i, files) {
     files = Array.from(files || []).filter((f) => /^image\//.test(f.type));
@@ -223,6 +247,7 @@ export function deckEditor(root, h) {
     try {
       const pic = await storePicture(files[0], {caption: deck.slides[i].title});
       deck.pictures.push(pic); deck.slides[i].image = pic.id;
+      if (!D.takesImage(deck.slides[i].layout)) deck.slides[i].layout = "content";
       save(); render();
     } catch (e) { h.note(q(".dk-msg"), "bad", e.message); }
   }
@@ -240,12 +265,16 @@ export function deckEditor(root, h) {
   root.addEventListener("input", (e) => {
     if (!deck) return;
     if (e.target.classList.contains("dk-title")) { deck.title = e.target.value.slice(0, 160); saveSoon(); return; }
+    if (e.target.classList.contains("dk-theme")) { deck.theme = D.themeId(e.target.value); save(); render(); return; }
     const f = e.target.dataset.f, card = e.target.closest(".dslide");
     if (!f || !card) return;
     const i = Number(card.dataset.i), s = deck.slides[i];
-    if (f === "bullets") s.bullets = e.target.value.split("\n").map((b) => b.replace(/^\s*[-*•]\s*/, "").trim()).filter(Boolean).slice(0, 10);
-    else if (f === "layout") { s.layout = e.target.value === "title" ? "title" : "content"; if (s.layout === "title") s.image = ""; save(); render(); return; }
+    if (f === "bullets" || f === "bullets2") s[f] = M.cleanBullets(e.target.value);
+    else if (f === "layout") { deck.slides[i] = Object.assign(M.blankSlide(Object.assign({}, s, {layout: e.target.value, subtitle: s.subtitle})), {id: s.id}); if (!D.takesImage(deck.slides[i].layout)) deck.slides[i].image = s.image; save(); render(); return; }
     else if (f === "image") { s.image = e.target.value; save(); render(); return; }
+    else if (f === "dtype") { s.diagram.type = D.diagramId(e.target.value); save(); render(); return; }
+    else if (f === "ditems") s.diagram.items = M.parsePairs(e.target.value, "label", "detail").map((x) => ({label: x.label.slice(0, 60), detail: x.detail.slice(0, 120)})).slice(0, 7);
+    else if (f === "stats") s.stats = M.parsePairs(e.target.value, "value", "label").map((x) => ({value: x.value.slice(0, 24), label: x.label.slice(0, 120)})).slice(0, 4);
     else s[f] = e.target.value;
     refreshPreview(i);
     saveSoon();
@@ -255,6 +284,18 @@ export function deckEditor(root, h) {
   });
   root.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.classList.contains("ps-q")) { e.preventDefault(); runSearch(e.target.closest(".dslide")); } });
   // Paste a picture while working on a slide to put it on that slide.
+  // Drop a picture file on a slide to put it on that slide.
+  root.addEventListener("dragover", (e) => { const card = e.target.closest && e.target.closest(".dslide"); if (card && deck) { e.preventDefault(); card.classList.add("drop-on"); } });
+  root.addEventListener("dragleave", (e) => { const card = e.target.closest && e.target.closest(".dslide"); if (card && !card.contains(e.relatedTarget)) card.classList.remove("drop-on"); });
+  root.addEventListener("drop", (e) => {
+    const card = e.target.closest && e.target.closest(".dslide");
+    if (!card || !deck) return;
+    e.preventDefault();
+    card.classList.remove("drop-on");
+    const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []).filter((f) => /^image\//.test(f.type));
+    if (files.length) addOwnPicture(Number(card.dataset.i), files);
+    else h.note(q(".dk-msg"), "warn", "That picture came from a website, which doesn't let the app take it directly. Right-click it, choose Copy image, then click the slide and press Ctrl+V (⌘V on a Mac).");
+  });
   root.addEventListener("paste", (e) => {
     const card = e.target.closest && e.target.closest(".dslide");
     if (!card || !deck) return;
@@ -300,12 +341,12 @@ export function deckEditor(root, h) {
       else if (tool === "pptx") {
         const cr = credits(), figs = figures(), slides = [];
         for (const s of sl) {
-          const img = s.image && s.layout !== "title" ? await pictureData(s.image) : null;
+          const img = s.image && D.takesImage(s.layout) ? await pictureData(s.image) : null;
           if (img) img.caption = ((figs.find((x) => x.id === s.image) || deck.pictures.find((x) => x.id === s.image) || {}).caption) || "";
           slides.push(Object.assign({}, s, {image: img, credit: img ? cr[s.image] || "" : ""}));
         }
         const title = deck.title || (host.defaultTitle ? host.defaultTitle() : "Slides");
-        h.download(h.safeName(title) + ".pptx", O.makePptx({title, slides}), "application/vnd.openxmlformats-officedocument.presentationml.presentation");
+        h.download(h.safeName(title) + ".pptx", O.makePptx({title, theme: deck.theme, slides}), "application/vnd.openxmlformats-officedocument.presentationml.presentation");
         h.note(q(".dk-msg"), "good", "Downloaded. It opens in PowerPoint and Keynote. For Google Slides, upload it to Google Drive and open it with Google Slides. Your speaker notes and picture credits are in it. If it ever won't open, use Present to show it here, or PDF to save it.");
       } else if (tool === "pdf" || tool === "handout") {
         printPage(M.deckHtml(deck, await pictureUrls(sl.map((s) => s.image).filter(Boolean)), tool === "handout"));
@@ -328,6 +369,8 @@ export function deckEditor(root, h) {
     if (act === "present") { present(deck, i); return; }
     if (act === "find") { openSearch = openSearch === i ? -1 : i; await render(); const c = root.querySelector('.dslide[data-i="' + i + '"]'); if (c && openSearch === i) { c.querySelector(".ps-q").focus(); runSearch(c); } return; }
     if (act === "search") { runSearch(card); return; }
+    if (act === "google") { openElsewhere("Google Images", sl[i], card); return; }
+    if (act === "pinterest") { openElsewhere("Pinterest", sl[i], card); return; }
     if (act === "upload") return;
     if (act === "up" && i > 0) [sl[i - 1], sl[i]] = [sl[i], sl[i - 1]];
     else if (act === "down" && i < sl.length - 1) [sl[i + 1], sl[i]] = [sl[i], sl[i + 1]];
@@ -350,9 +393,11 @@ export function deckEditor(root, h) {
     q(".dk-msg").innerHTML = '<p class="thinking"></p>';
     const mine = host;
     try {
-      const slides = await h.llm().chatJson(gen.prompt(nEl ? nEl.value : ""), M.SLIDES_SCHEMA, (o) => M.validateSlides(o, figures()), {temperature: 0.35, maxTokens: 4000});
+      const made = await h.llm().chatJson(gen.prompt(nEl ? nEl.value : ""), M.SLIDES_SCHEMA, (o) => ({slides: M.validateSlides(o, figures()), theme: M.deckTheme(o)}), {temperature: 0.35, maxTokens: 6000});
       if (host !== mine) return;
+      const slides = made.slides;
       deck.slides = slides; deck.pictures = [];
+      if (!deck.theme && made.theme) { deck.theme = made.theme; q(".dk-theme").value = made.theme; }
       if (!q(".dk-title").value.trim()) { deck.title = slides[0].layout === "title" ? slides[0].title : (host.defaultTitle ? host.defaultTitle() : ""); q(".dk-title").value = deck.title; }
       deck.made_at = new Date().toISOString();
       save(); await render();
