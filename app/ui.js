@@ -8,6 +8,8 @@ const $ = (id) => document.getElementById(id);
 const LETTERS = "ABCD";
 const store = new E.Store(window.localStorage);
 let SETTINGS = E.loadSettings(store), QUIZ = null, ASSIGN = null, MODELS = null, MOD = null;
+// Which list of modules the Modules screen shows: "college" (the Modules tab) or "personal" (the My learning tab).
+let SECTION = E.COLLEGE_SECTION;
 const assignments = new E.Assignments(store), modules = new E.Modules(store);
 // Shows "busy, trying again" while the AI client retries, so nothing looks frozen.
 function onRetry(n, total, wait) {
@@ -117,12 +119,15 @@ async function streamTo(makeIter, el, append) {
 
 // ------------------------------------------------------------------- tabs ---
 function showTab(name) {
+  // "My learning" is the Modules screen showing your own modules instead of your college ones.
+  if (name === "learn" || name === "assign") SECTION = name === "learn" ? E.PERSONAL_SECTION : E.COLLEGE_SECTION;
   document.querySelectorAll("#nav button").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
-  document.querySelectorAll("main > section").forEach((s) => s.classList.toggle("hidden", s.id !== "tab-" + name));
+  const shown = name === "learn" ? "assign" : name;
+  document.querySelectorAll("main > section").forEach((s) => s.classList.toggle("hidden", s.id !== "tab-" + shown));
   if (name === "quiz") { loadToday(); loadTopics(); }
   if (name === "review") loadReview();
   if (name === "generate") loadTopics();
-  if (name === "assign") loadModules();
+  if (name === "assign" || name === "learn") loadModules();
   if (name === "settings") { fillSettings(); fillThemes(); fillSpeech(); fillPixabay(); }
   if (name === "slides") slidesHome();
 }
@@ -149,16 +154,18 @@ $("st-due-list").addEventListener("click", (e) => { if (e.target.dataset.review)
 function topicRows() {
   return E.allTopicKeys(store).map((key) => {
     const info = E.topicInfo(store, key);
-    return Object.assign({key, name: info.name, questions: new E.QuestionBank(store, key).length}, new E.Progress(store, key).totals());
+    return Object.assign({key, name: info.name, personal: !!info.personal, questions: new E.QuestionBank(store, key).length}, new E.Progress(store, key).totals());
   });
 }
 function loadTopics() {
   const rows = topicRows();
   const opts = (list) => list.map((t) => '<option value="' + esc(t.key) + '">' + esc(t.name) + "</option>").join("");
-  const mods = rows.filter((t) => !t.key.startsWith(E.ASSIGNMENT_PREFIX)), asg = rows.filter((t) => t.key.startsWith(E.ASSIGNMENT_PREFIX));
+  const isAsg = (t) => t.key.startsWith(E.ASSIGNMENT_PREFIX);
+  const mods = rows.filter((t) => !isAsg(t) && !t.personal), mine = rows.filter((t) => !isAsg(t) && t.personal), asg = rows.filter(isAsg);
   for (const sel of [$("quiz-topic"), $("gen-topic")]) {
     const keep = sel.value;
-    sel.innerHTML = '<optgroup label="Modules">' + opts(mods) + "</optgroup>" + (asg.length ? '<optgroup label="Assignments">' + opts(asg) + "</optgroup>" : "");
+    sel.innerHTML = '<optgroup label="Modules">' + opts(mods) + "</optgroup>" + (mine.length ? '<optgroup label="My learning">' + opts(mine) + "</optgroup>" : "") +
+      (asg.length ? '<optgroup label="Assignments">' + opts(asg) + "</optgroup>" : "");
     if (keep && rows.some((t) => t.key === keep)) sel.value = keep;
   }
   $("topics-table").innerHTML = "<table><tr><th>Topic</th><th>Questions</th><th>Level</th><th>Answered</th><th>Accuracy</th></tr>" +
@@ -350,6 +357,12 @@ function loadReview() {
 
 // ---------------------------------------------------------------- modules ---
 // Each module is a folder: its own questions, progress, notes and assignments.
+// Opening a module from elsewhere (an assignment, a link) shows the tab of its section.
+function setSection(sec) {
+  SECTION = sec;
+  const tab = sec === E.PERSONAL_SECTION ? "learn" : "assign";
+  document.querySelectorAll("#nav button").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+}
 function loadModules() {
   flushModNotes();
   flushTopicNotes();
@@ -357,16 +370,28 @@ function loadModules() {
   $("assign-detail").classList.add("hidden");
   $("mod-view").classList.add("hidden");
   $("mod-list-view").classList.remove("hidden");
+  const mine = SECTION === E.PERSONAL_SECTION;
+  $("mod-list-title").textContent = mine ? "My learning" : "Your modules";
+  $("mod-list-intro").textContent = mine
+    ? "Modules for things you're learning for yourself, kept apart from your college subjects. One can be a whole course, or just one focused concept. Each works like a college module: topics with Teach me lessons, quizzes, spaced review, videos and links, and your own notes."
+    : "Each module is a folder for one class subject. It keeps its own questions, progress, notes and assignments.";
+  $("mod-new").textContent = mine ? "Add something to learn" : "Add a module";
+  $("mf-title").textContent = mine ? "Add something to learn" : "Add a module";
+  $("mf-name").placeholder = mine ? "e.g. Sidechain compression" : "e.g. Studio recording";
+  $("mf-desc").placeholder = mine ? "e.g. What it is, how to set it up, and when to use it in a mix" : "e.g. Recording bands in the studio, from mic choice to the final mix";
+  $("mf-notes-label").textContent = mine ? "Notes or sources to learn from (optional)" : "Course notes or syllabus (optional)";
+  $("mf-notes").placeholder = mine ? "Paste anything you want it to follow: an article, your own notes, what you already know." : "Paste the module outline, learning outcomes or your class notes. Questions will follow them.";
   const today = E.todayStr();
-  $("mod-list").innerHTML = modules.list().map((m) => {
+  $("mod-list").innerHTML = modules.list(SECTION).map((m) => {
     const n = assignments.list(m.key).length, bank = new E.QuestionBank(store, m.key).length, p = new E.Progress(store, m.key);
-    const due = p.dueIds(today).length, t = p.totals();
-    const bits = [n + (n === 1 ? " assignment" : " assignments"), bank + " questions"];
+    const due = p.dueIds(today).length, t = p.totals(), nt = E.moduleTopics(m).length;
+    const bits = [mine ? nt + (nt === 1 ? " topic" : " topics") : n + (n === 1 ? " assignment" : " assignments"), bank + " questions"];
     if (t.answered) bits.push(Math.round(t.accuracy * 100) + "% correct");
     if (due) bits.push(due + " due");
     return '<button class="folder" data-mod="' + esc(m.key) + '"><b>' + esc(m.name) + '</b><span class="muted">' + esc(bits.join(" · ")) + "</span>" +
       (m.description ? '<span class="muted">' + esc(m.description) + "</span>" : "") + "</button>";
-  }).join("") || '<p class="muted">No modules yet. Add one for each class subject.</p>';
+  }).join("") || '<p class="muted">' + (mine ? "Nothing here yet. Add something you want to learn: a skill, a subject, or one idea you want to really understand."
+    : "No modules yet. Add one for each class subject.") + "</p>";
 }
 $("mod-list").addEventListener("click", (e) => { const f = e.target.closest("[data-mod]"); if (f) openModule(f.dataset.mod); });
 $("mod-new").onclick = () => { $("mod-form").classList.remove("hidden"); $("mf-msg").innerHTML = ""; $("mf-name").focus(); };
@@ -375,7 +400,7 @@ $("mf-save").onclick = async () => {
   const btn = $("mf-save"), msg = $("mf-msg");
   let m;
   try {
-    m = modules.add({name: $("mf-name").value, description: $("mf-desc").value, notes: $("mf-notes").value, subtopics: $("mf-subs").value});
+    m = modules.add({name: $("mf-name").value, description: $("mf-desc").value, notes: $("mf-notes").value, subtopics: $("mf-subs").value, section: SECTION});
   } catch (e) { note(msg, "bad", e.message); return; }
   if (!m.subtopics.length) {
     busy(btn, true);
@@ -398,6 +423,16 @@ function openModule(key) {
   flushTopicNotes();
   const m = modules.get(key);
   MOD = key;
+  setSection(E.moduleSection(m));
+  const mine = E.isPersonal(m);
+  $("mv-back").textContent = mine ? "← My learning" : "← All modules";
+  $("mv-section").classList.toggle("hidden", !mine);
+  $("mv-quiz").textContent = mine ? "Quiz me on this" : "Quiz this module";
+  $("mv-edit").textContent = mine ? "Edit" : "Edit module";
+  $("mv-notes-title").textContent = mine ? "My notes" : "My notes for this module";
+  // Your own learning has no assignments or class slides, unless it was moved here from Modules with some.
+  $("mv-assign-card").classList.toggle("hidden", mine && !assignments.list(key).length);
+  $("classes-card").classList.toggle("hidden", mine && !E.moduleClasses(m).length);
   $("mod-list-view").classList.add("hidden");
   $("assign-detail").classList.add("hidden");
   $("mod-view").classList.remove("hidden");
@@ -438,6 +473,7 @@ $("mv-edit").onclick = () => {
   const m = modules.get(MOD);
   $("me-name").value = m.name; $("me-desc").value = m.description || ""; $("me-notes").value = m.notes || "";
   $("me-subs").value = (m.subtopics || []).join("\n");
+  $("me-section").value = E.moduleSection(m);
   $("me-msg").innerHTML = "";
   $("me-form").classList.remove("hidden");
   $("me-name").focus();
@@ -447,10 +483,11 @@ $("me-save").onclick = () => {
   try {
     const subs = E.cleanSubtopics($("me-subs").value);
     if (!subs.length) throw new Error("Add at least one subtopic, one per line.");
-    modules.update(MOD, {name: $("me-name").value, description: $("me-desc").value, notes: $("me-notes").value, subtopics: subs});
+    const moved = $("me-section").value !== E.moduleSection(modules.get(MOD));
+    modules.update(MOD, {name: $("me-name").value, description: $("me-desc").value, notes: $("me-notes").value, subtopics: subs, section: $("me-section").value});
     loadTopics();
     openModule(MOD);
-    note($("mv-msg"), "good", "Module saved.");
+    note($("mv-msg"), "good", moved ? "Saved, and moved to " + (SECTION === E.PERSONAL_SECTION ? "My learning." : "Modules.") : "Saved.");
   } catch (e) { note($("me-msg"), "bad", e.message); }
 };
 $("me-suggest").onclick = async () => {
@@ -914,7 +951,8 @@ function openAssignment(id) {
   $("mod-view").classList.add("hidden");
   $("assign-detail").classList.remove("hidden");
   $("ad-back").textContent = "← Back to " + modules.get(MOD).name;
-  $("ad-move").innerHTML = modules.list().map((m) => '<option value="' + esc(m.key) + '">' + esc(m.name) + "</option>").join("");
+  setSection(E.moduleSection(modules.get(MOD)));
+  $("ad-move").innerHTML = modules.list().filter((m) => !E.isPersonal(m) || m.key === MOD).map((m) => '<option value="' + esc(m.key) + '">' + esc(m.name) + "</option>").join("");
   $("ad-move").value = MOD;
   $("ad-move-msg").innerHTML = "";
   $("ad-title").textContent = ASSIGN.title;
