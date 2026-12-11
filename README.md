@@ -7,6 +7,7 @@ A personal adaptive tutor for the modules (class subjects) on your music course.
 - **Live sound practices**: PA setup, mic placement, gain staging, feedback management
 - **Music business and marketing**, **Creative project labs** and **Music composition**
 - **Your own modules**: add any class subject, with your course notes to guide the questions
+- **My learning**: a separate tab for things you're teaching yourself, from a whole subject down to one focused concept
 - **Your college assignments**, each filed in its module's folder: paste in a brief, learn the concepts it needs, get writing coaching, and quiz yourself on it
 
 It runs **online in Chrome** (nothing to install, easy to share), or on your Mac in the **terminal**. The AI can be a **free online API** or a **local model** (fully offline, Mac only).
@@ -182,6 +183,16 @@ Open the **Modules** tab. Each module is a folder with its own questions, progre
 - **Quiz answers into notes:** after each quiz answer, **📝 Add to my notes** saves the question, the right answer, what you picked and the explanation. It goes to the notes of the module or assignment you're quizzing. At the end of a quiz you can add all the ones you missed, or every question, in one click. Each question is only added once.
 - **Listen:** lessons, notes, briefs, AI feedback and quiz answers have a **▶ Listen** button. A player at the bottom keeps going while you move around the app, with pause, skip, a teacher picker and speed. Choose your teacher's voice and speed in **Settings > Listen**. In **Teach it** mode (the default), the AI first reads the text through and turns it into a spoken lesson. It adds natural pauses, stresses the key points (said a little slower) and ends with a short recap. Speaking starts as soon as the first lines are ready, and a lesson you've heard before starts straight away. **Read it as written** starts immediately, still pausing at headings and lists and stressing bold points, and it's used automatically when no AI is available. It uses the voices already on your computer and in Chrome: free, no account, no setup. To get more voices on a Mac, go to System Preferences > Accessibility > Spoken Content > System Voice > Customize.
 - **Themes:** pick one of 16 themes (light, dark, Studio desk, Neon club, Synthwave, Vinyl café, Paper, High contrast and more) and a text size in **Settings > Look**.
+
+## My learning: modules for your own learning
+
+The **My learning** tab is kept apart from your college **Modules**. Use it for anything you want to learn for yourself, from a whole subject down to **one focused concept** (for example *Sidechain compression* or *Reading a balance sheet*).
+
+- **Add something to learn**: give it a name, and optionally a short description and any notes or sources you want it to follow. Leave the subtopics blank and the AI suggests some.
+- Each one works like a college module: **Topics** tabs with key concepts and **Teach me** lessons, quizzes, spaced review, **Videos and links**, your own notes and **Download this folder**. Assignments and class slides are left out, since they're for college.
+- The AI treats it as self-study, not a music course, so lessons and examples fit whatever the subject is.
+- In the **Quiz me** and **Generate** lists they're under **My learning**. In **Download everything as folders (.zip)** they're in a `My learning` folder.
+- To move a module between **Modules** and **My learning**, open it, click **Edit** and change **Show it in**.
 
 ## Topics: divide a module into tabs
 
