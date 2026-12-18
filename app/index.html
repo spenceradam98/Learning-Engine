@@ -26,6 +26,7 @@
     <button data-tab="generate">Generate</button>
     <button data-tab="review">Weak spots</button>
     <button data-tab="assign">Modules</button>
+    <button data-tab="learn">My learning</button>
     <button data-tab="slides">Slides</button>
     <button data-tab="settings">Settings</button>
   </nav>
@@ -122,16 +123,16 @@
   <section id="tab-assign" class="hidden">
     <div id="mod-list-view">
       <div class="card">
-        <div class="row" style="align-items:center"><h2 style="margin:0">Your modules</h2>
+        <div class="row" style="align-items:center"><h2 style="margin:0" id="mod-list-title">Your modules</h2>
           <div style="flex:0 0 auto"><button class="btn" id="mod-new">Add a module</button></div></div>
-        <p class="muted">Each module is a folder for one class subject. It keeps its own questions, progress, notes and assignments.</p>
+        <p class="muted" id="mod-list-intro">Each module is a folder for one class subject. It keeps its own questions, progress, notes and assignments.</p>
         <div id="mod-list" class="folders"></div>
       </div>
       <div class="card hidden" id="mod-form">
-        <h2>Add a module</h2>
+        <h2 id="mf-title">Add a module</h2>
         <label for="mf-name">Name</label><input id="mf-name" placeholder="e.g. Studio recording">
         <label for="mf-desc">Short description (optional)</label><input id="mf-desc" placeholder="e.g. Recording bands in the studio, from mic choice to the final mix">
-        <label for="mf-notes">Course notes or syllabus (optional)</label>
+        <label for="mf-notes" id="mf-notes-label">Course notes or syllabus (optional)</label>
         <textarea id="mf-notes" style="min-height:90px" placeholder="Paste the module outline, learning outcomes or your class notes. Questions will follow them."></textarea>
         <label for="mf-subs">Subtopics to be quizzed on (optional, one per line)</label>
         <textarea id="mf-subs" style="min-height:90px" placeholder="Leave blank and the AI will suggest some."></textarea>
@@ -142,6 +143,7 @@
     <div id="mod-view" class="hidden">
       <div class="card">
         <div class="btns" style="margin-top:0"><button class="btn secondary" id="mv-back">← All modules</button></div>
+        <p class="muted hidden" id="mv-section" style="margin:8px 0 0"><span class="pill">My learning</span></p>
         <h2 id="mv-title" style="margin-top:12px"></h2>
         <p class="muted" id="mv-desc"></p>
         <p class="muted" id="mv-stats"></p>
@@ -158,6 +160,8 @@
         <label for="me-desc">Short description</label><input id="me-desc">
         <label for="me-notes">Course notes or syllabus</label><textarea id="me-notes" style="min-height:90px"></textarea>
         <label for="me-subs">Subtopics (one per line)</label><textarea id="me-subs" style="min-height:110px"></textarea>
+        <label for="me-section">Show it in</label>
+        <select id="me-section"><option value="college">Modules (my college subjects)</option><option value="personal">My learning (things I'm learning for myself)</option></select>
         <div class="btns"><button class="btn" id="me-save">Save changes</button>
           <button class="btn secondary" id="me-suggest">Suggest subtopics with AI</button>
           <button class="btn secondary" id="me-cancel">Cancel</button></div>
@@ -181,7 +185,7 @@
         <nav id="tp-tabs" class="topic-tabs" role="tablist" aria-label="Topics"></nav>
         <div id="tp-panel"></div>
       </div>
-      <div class="card">
+      <div class="card" id="mv-assign-card">
         <div class="row" style="align-items:center"><h2 style="margin:0">Assignments in this module</h2>
           <div style="flex:0 0 auto"><button class="btn" id="assign-new">Add assignment</button></div></div>
         <div id="assign-list" style="margin-top:8px"></div>
@@ -224,7 +228,7 @@
         <div id="mv-res"></div>
       </div>
       <div class="card">
-        <h2>My notes for this module <span class="saved-at" id="mv-notes-saved"></span></h2>
+        <h2><span id="mv-notes-title">My notes for this module</span> <span class="saved-at" id="mv-notes-saved"></span></h2>
         <div class="btns" style="margin-top:0"><button class="btn secondary listen" id="mv-notes-listen">▶ Listen to my notes</button></div>
         <textarea id="mv-notes" style="min-height:110px" placeholder="Class notes, links, things to revise. Saves automatically."></textarea>
         <div class="row hidden" id="mv-notes-move" style="align-items:flex-end;margin-top:8px">

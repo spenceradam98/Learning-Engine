@@ -421,6 +421,44 @@ test("modules and their folders survive a backup", () => {
   assert.equal(new E.Assignments(c).get("gig").module, "live-events");
 });
 
+test("My learning modules are listed apart from college modules, and survive a backup", () => {
+  const st = new E.Store(), mods = new E.Modules(st);
+  const college = mods.list().length;
+  const m = mods.add({name: "Sidechain compression", subtopics: ["ducking"], section: E.PERSONAL_SECTION});
+  assert.ok(E.isPersonal(m));
+  assert.deepEqual(mods.list(E.PERSONAL_SECTION).map((x) => x.key), [m.key]);
+  assert.equal(mods.list(E.COLLEGE_SECTION).length, college);
+  assert.equal(mods.list().length, college + 1);
+  assert.equal(E.topicInfo(st, m.key).personal, true);
+  assert.ok(E.allTopicKeys(st).includes(m.key));
+  // It can be moved to Modules and back.
+  mods.update(m.key, {section: E.COLLEGE_SECTION});
+  assert.equal(mods.list(E.PERSONAL_SECTION).length, 0);
+  mods.update(m.key, {section: E.PERSONAL_SECTION});
+  const b = new E.Store();
+  E.importBackup(b, JSON.parse(JSON.stringify(E.exportBackup(st))));
+  assert.ok(E.isPersonal(new E.Modules(b).get(m.key)));
+  // In the download of everything, it's under "My learning".
+  assert.ok(E.moduleFiles(st).some((f) => f.path.startsWith("My learning/Sidechain compression/")));
+});
+
+test("the AI is told a My learning module is self-study, not a college course", () => {
+  const st = new E.Store(), mods = new E.Modules(st);
+  const m = mods.add({name: "Bayes theorem", subtopics: ["priors"], section: E.PERSONAL_SECTION});
+  const t = E.addTopic(st, m.key, {name: "Intuition"});
+  const subject = E.topicSubject(mods.get(m.key), t);
+  const learn = E.prompts.learn(subject, {name: "Priors", why: "Where you start"});
+  assert.match(learn[0].content, /teaching themselves/);
+  assert.doesNotMatch(learn[0].content, /music technology/);
+  assert.match(learn[1].content, /learning for myself/);
+  const topics = E.prompts.moduleTopics(mods.get(m.key), []);
+  assert.match(topics[1].content, /teaching themselves "Bayes theorem"/);
+  assert.doesNotMatch(topics[1].content, /college/);
+  // College modules keep their music-course prompts.
+  const c = mods.add({name: "Mixing", subtopics: ["eq"]});
+  assert.match(E.prompts.moduleTopics(c, [])[1].content, /college music student/);
+});
+
 test("folder download has one folder per module with only its own assignments", () => {
   const st = new E.Store(), asg = new E.Assignments(st);
   asg.add({title: "Film cue", brief: "Write a cue.", module: "composition"});

@@ -798,6 +798,10 @@ function byVersionDesc(a, b) {
 
 const TUTOR_SYSTEM = "You are a patient, accurate tutor for a music technology student. " +
   "Explain clearly with concrete examples from studios, DAWs and live gigs. Be concise. Use short paragraphs or bullet points.";
+// For "My learning" modules: things the student is teaching themselves, on any subject.
+const SELF_TUTOR_SYSTEM = "You are a patient, accurate tutor for someone teaching themselves a subject for their own interest. " +
+  "Explain clearly with concrete, everyday examples that fit the subject. Be concise. Use short paragraphs or bullet points.";
+const tutorFor = (a) => (a && a.personal ? SELF_TUTOR_SYSTEM : TUTOR_SYSTEM);
 const COACH_SYSTEM = "You are a writing coach for a college student. Your job is to help the student " +
   "learn and write their OWN assignment. You must NEVER write any part of the assignment for them: " +
   "no finished paragraphs, no sample essays, no rewritten versions of their text. Instead you explain " +
@@ -843,10 +847,10 @@ export const prompts = {
     return [{role: "system", content: "You write accurate exam questions. You reply only with JSON."},
       {role: "user", content: parts.join("\n")}];
   },
-  reexplain(q, chosen) {
+  reexplain(q, chosen, personal) {
     const choices = q.choices.map((c, i) => "ABCD"[i] + ". " + c).join("\n");
     const picked = chosen == null ? "(no answer)" : q.choices[chosen];
-    return [{role: "system", content: TUTOR_SYSTEM}, {role: "user", content:
+    return [{role: "system", content: personal ? SELF_TUTOR_SYSTEM : TUTOR_SYSTEM}, {role: "user", content:
       "I'm struggling with " + (q.subtopic || "this") + ". I just got this wrong.\n\nQuestion: " + q.question + "\n" + choices +
       "\n\nI answered: " + picked + "\nCorrect answer: " + q.choices[q.answer_index] + "\n\n" +
       "Re-teach the underlying concept from scratch in simple terms (under 200 words): 1) the core idea, " +
@@ -868,13 +872,13 @@ export const prompts = {
       "- Plain text only: no Markdown, no bullet symbols, no headings, no emojis. Don't greet the student or give yourself a name.\n\n" +
       'Text:\n"""\n' + trim(text, 4000) + '\n"""'}];
   },
-  weakSpots(topicName, weak, misses) {
+  weakSpots(topicName, weak, misses, personal) {
     const lines = weak.map((w) => "- " + w.subtopic + " (mastery " + Math.round(w.mastery * 100) + "%, " + w.seen + " answered)");
     const miss = misses.map((m) => "- " + m.slice(0, 150)).join("\n") || "- none recorded";
-    return [{role: "system", content: TUTOR_SYSTEM}, {role: "user", content:
+    return [{role: "system", content: personal ? SELF_TUTOR_SYSTEM : TUTOR_SYSTEM}, {role: "user", content:
       "Topic: " + topicName + "\nMy weakest areas:\n" + lines.join("\n") + "\n\nQuestions I recently got wrong:\n" + miss +
       "\n\nGive me a short study plan (under 250 words): for each weak area, the key idea I am probably missing and " +
-      "one practical exercise I can do (in a DAW or with real gear)."}];
+      "one practical exercise I can do" + (personal ? "." : " (in a DAW or with real gear).")}];
   },
   brief(a) {
     if (a.kind === "topic") return topicBrief(a);
@@ -891,14 +895,14 @@ export const prompts = {
       'Reply ONLY with JSON like: {"concepts": [{"name": "Gain staging", "why": "The brief asks you to set up a mixer signal chain without clipping."}]}'}];
   },
   learn(a, c) {
-    return [{role: "system", content: TUTOR_SYSTEM}, {role: "user", content: prompts.brief(a) +
+    return [{role: "system", content: tutorFor(a)}, {role: "user", content: prompts.brief(a) +
       '\nTeach me the concept "' + c.name + '" (' + (c.why || "") + "). Under 300 words: explain the idea, give a concrete " +
       "example, show how it connects to " + (a.kind === "topic" ? "this topic of my module" : "this assignment") + ", and end with two questions I should be able to answer " +
       (a.kind === "topic" ? "to show I understand it." : "before I start writing.")}];
   },
   // An interactive lesson: short steps, each followed by a quick check question.
   learnSteps(a, c) {
-    return [{role: "system", content: TUTOR_SYSTEM + " You reply only with JSON."}, {role: "user", content: prompts.brief(a) +
+    return [{role: "system", content: tutorFor(a) + " You reply only with JSON."}, {role: "user", content: prompts.brief(a) +
       '\nTeach me the concept "' + c.name + '" (' + (c.why || "") + ") as an interactive lesson in 3 to 5 short steps, " +
       "building from the basics to how it applies to " + (a.kind === "topic" ? "this topic of my module" : "this assignment") + ". Each step teaches ONE idea in 50-110 words with a concrete " +
       "example (Markdown allowed, **bold** the key point), then asks a quick multiple-choice check question on that step, with 4 choices, " +
@@ -907,7 +911,7 @@ export const prompts = {
       '"answer_index": 0, "explanation": "..."}], "recap": "..."}'}];
   },
   followup(a, c, history, question) {
-    return [{role: "system", content: TUTOR_SYSTEM + ' The student is studying "' + c.name + '" ' +
+    return [{role: "system", content: tutorFor(a) + ' The student is studying "' + c.name + '" ' +
       (a.kind === "topic" ? 'in the topic "' + a.title + '" of the module "' + a.module_name + '".' : 'for the assignment "' + a.title + '".')}]
       .concat(history.slice(-6), [{role: "user", content: question}]);
   },
@@ -2038,10 +2042,10 @@ export function moveNotesToTopic(store, moduleKey, id, start, end) {
 // What the AI is told when it teaches a concept in a topic (see prompts.brief).
 export function topicSubject(m, t) {
   return {kind: "topic", title: t.name, description: t.description || "", notes: t.notes || "",
-    module_name: m.name, module_description: m.description || "", concepts: t.concepts || []};
+    module_name: m.name, module_description: m.description || "", concepts: t.concepts || [], personal: isPersonal(m)};
 }
 function topicBrief(s) {
-  let out = "Module: " + s.module_name + "\n";
+  let out = (s.personal ? "Something I'm learning for myself (not for a course): " : "Module: ") + s.module_name + "\n";
   if (s.module_description) out += "About the module: " + trim(s.module_description, 500) + "\n";
   out += "Topic: " + s.title + "\n";
   if (s.description) out += "About this topic: " + s.description + "\n";
@@ -2065,7 +2069,7 @@ export function validateTopicSuggestions(obj) {
   return out.slice(0, 10);
 }
 prompts.moduleTopics = function (m, asgs) {
-  const parts = ["A college music student is studying the module \"" + m.name + "\". They want to divide it into topics, " +
+  const parts = [studentIntro(m, "A college music student is studying the module") + " They want to divide it into topics, " +
     "each with its own tab of key concepts and notes."];
   if (m.description) parts.push("Description: " + m.description);
   if ((m.subtopics || []).length) parts.push("Subtopics: " + m.subtopics.join("; "));
@@ -2080,7 +2084,7 @@ prompts.moduleTopics = function (m, asgs) {
   parts.push("Suggest 4-8 topics that divide this module into its main areas, in a sensible order for learning. " +
     "Each name is 1-5 words; each description is one short sentence on what the topic covers. " +
     'Reply ONLY with JSON like: {"topics": [{"name": "Copyright basics", "description": "Who owns a song and a recording, and why it matters."}]}');
-  return [{role: "system", content: "You plan college courses. You reply only with JSON."}, {role: "user", content: parts.join("\n")}];
+  return [{role: "system", content: planner(m)}, {role: "user", content: parts.join("\n")}];
 };
 // Suggests topics from what the module has: description, notes, subtopics, classes and assignments.
 export async function suggestTopics(llm, store, moduleKey) {
@@ -2090,7 +2094,7 @@ export async function suggestTopics(llm, store, moduleKey) {
   return out.filter((t) => !have.has(t.name.toLowerCase()));
 }
 prompts.topicConcepts = function (s) {
-  return [{role: "system", content: "You plan college lessons. You reply only with JSON."}, {role: "user", content: topicBrief(s) +
+  return [{role: "system", content: (s.personal ? "You plan self-study lessons." : "You plan college lessons.") + " You reply only with JSON."}, {role: "user", content: topicBrief(s) +
     (s.concepts.length ? "Key concepts already listed (don't repeat these): " + s.concepts.map((c) => c.name).join("; ") + "\n" : "") +
     "\nList the 3-6 key concepts a student must understand to know this topic well, from the basics up. " +
     'Reply ONLY with JSON like: {"concepts": [{"name": "Mechanical royalties", "why": "Paid to songwriters each time a song is copied or streamed."}]}'}];
@@ -2233,7 +2237,7 @@ const RES_RULES = "Rules:\n- Do NOT write any links, web addresses or video titl
   "3-10 words, often ending in a word like explained, tutorial, for beginners or step by step.\n" +
   "- \"title\" is the topic in a few words; \"why\" is one short sentence on how it helps with this course.\n";
 prompts.moduleResources = function (m, asgs) {
-  const parts = ["A college music student is studying the module \"" + m.name + "\"."];
+  const parts = [studentIntro(m, "A college music student is studying the module")];
   if (m.description) parts.push("Description: " + m.description);
   if ((m.subtopics || []).length) parts.push("Subtopics: " + m.subtopics.join("; "));
   if (m.notes) parts.push('Course notes:\n"""\n' + trim(m.notes, 1500) + '\n"""');
@@ -2243,7 +2247,8 @@ prompts.moduleResources = function (m, asgs) {
   parts.push("Suggest 6-8 topics to look up for video lessons and reading that would help most with this module" +
     (asgs.length ? " and especially with its assignments" : "") + ".\n" + RES_RULES +
     'Reply ONLY with JSON like: {"topics": [{"title": "Gain staging", "query": "gain staging live sound explained", "why": "You set mixer levels in the practical."}]}');
-  return [{role: "system", content: "You recommend study resources to college students. You reply only with JSON."}, {role: "user", content: parts.join("\n")}];
+  return [{role: "system", content: "You recommend study resources to " + (isPersonal(m) ? "people teaching themselves" : "college students") + ". You reply only with JSON."},
+    {role: "user", content: parts.join("\n")}];
 };
 prompts.assignmentResources = function (a, m, tasks) {
   let text = prompts.brief(a) + (m ? "Module: " + m.name + "\n" : "");
@@ -2582,6 +2587,19 @@ function seedModules(store) {
   return mods;
 }
 
+// Modules are in one of two sections: your college modules (the default) and
+// "My learning", for anything you're teaching yourself (a whole module can be
+// one focused concept). Both work the same way; they're just listed apart.
+export const PERSONAL_SECTION = "personal", COLLEGE_SECTION = "college";
+export function isPersonal(m) { return !!m && m.section === PERSONAL_SECTION; }
+export function moduleSection(m) { return isPersonal(m) ? PERSONAL_SECTION : COLLEGE_SECTION; }
+// How the AI is told who is studying this module.
+function studentIntro(m, college) {
+  return isPersonal(m) ? "Someone is teaching themselves \"" + m.name + "\" for their own learning, not for a course."
+    : college + " \"" + m.name + "\".";
+}
+const planner = (m) => (isPersonal(m) ? "You plan self-study courses." : "You plan college courses.") + " You reply only with JSON.";
+
 export class Modules {
   constructor(store) { this.store = store; }
   all() {
@@ -2592,7 +2610,10 @@ export class Modules {
     }
     return mods;
   }
-  list() { return Object.values(this.all()).sort((a, b) => a.name.localeCompare(b.name)); }
+  // section: "college" or "personal" lists only that section; leave it out for every module.
+  list(section) {
+    return Object.values(this.all()).filter((m) => !section || moduleSection(m) === section).sort((a, b) => a.name.localeCompare(b.name));
+  }
   has(key) { return !!this.all()[key]; }
   get(key) { const m = this.all()[key]; if (!m) throw new Error("That module no longer exists."); return m; }
   save(m) { const all = this.all(); m.updated_at = nowIso(); all[m.key] = m; this.store.set("modules", all); }
@@ -2607,6 +2628,7 @@ export class Modules {
     while (all[key] || this.store.get("questions:" + key, null) || this.store.get("progress:" + key, null)) key = base + "-" + n++;
     const m = {key, name: name.slice(0, 120), description: (f.description || "").trim().slice(0, 500), notes: (f.notes || "").trim(),
       my_notes: "", subtopics: cleanSubtopics(f.subtopics), created_at: nowIso()};
+    if (f.section === PERSONAL_SECTION) m.section = PERSONAL_SECTION;
     this.save(m);
     return m;
   }
@@ -2622,6 +2644,7 @@ export class Modules {
     if (f.notes !== undefined) m.notes = String(f.notes).trim();
     if (f.my_notes !== undefined) m.my_notes = String(f.my_notes);
     if (f.subtopics !== undefined) m.subtopics = cleanSubtopics(f.subtopics);
+    if (f.section !== undefined) { if (f.section === PERSONAL_SECTION) m.section = PERSONAL_SECTION; else delete m.section; }
     this.save(m);
     return m;
   }
@@ -2677,12 +2700,12 @@ export function validateSubtopics(obj) {
 
 // Asks the AI to split a new module into 6-8 study areas, guided by its notes.
 export async function suggestSubtopics(llm, m) {
-  const parts = ["A college music technology student is studying the module \"" + m.name + "\"."];
+  const parts = [studentIntro(m, "A college music technology student is studying the module")];
   if (m.description) parts.push("Description: " + m.description);
   if (m.notes) parts.push('Course notes or syllabus:\n"""\n' + trim(m.notes, 3000) + '\n"""');
   parts.push("List 6-8 subtopics to quiz them on, each a short phrase, covering the module evenly. " +
     'Reply ONLY with JSON like: {"subtopics": ["copyright basics", "royalties"]}');
-  return llm.chatJson([{role: "system", content: "You plan college courses. You reply only with JSON."}, {role: "user", content: parts.join("\n")}],
+  return llm.chatJson([{role: "system", content: planner(m)}, {role: "user", content: parts.join("\n")}],
     SUBTOPICS_SCHEMA, validateSubtopics, {temperature: 0.3, maxTokens: 400});
 }
 
@@ -2697,7 +2720,7 @@ export function topicInfo(store, key) {
     const m = mods.get(key);
     const context = [m.description, m.notes].filter(Boolean).join("\n\n");
     return {key, name: m.name, subtopics: m.subtopics && m.subtopics.length ? m.subtopics.slice() : ["key ideas of " + m.name],
-      context: context || null, contextKind: "notes"};
+      context: context || null, contextKind: "notes", personal: isPersonal(m)};
   }
   throw new Error("Unknown topic " + key);
 }
@@ -2795,7 +2818,7 @@ export class QuizSession {
   }
   reexplain() {
     if (!this.lastWrong) return (async function* () {})();
-    return this.llm.stream(prompts.reexplain(this.lastWrong.q, this.lastWrong.chosen), {temperature: 0.6, maxTokens: 450});
+    return this.llm.stream(prompts.reexplain(this.lastWrong.q, this.lastWrong.chosen, this.info.personal), {temperature: 0.6, maxTokens: 450});
   }
   summary() {
     return {answered: this.results.length, correct: this.results.filter((r) => r.correct).length,
@@ -2812,14 +2835,14 @@ export function report(store, key) {
   const prog = new Progress(store, key), bank = new QuestionBank(store, key);
   const misses = prog.recentMisses().map((id) => bank.byId(id)).filter(Boolean)
     .map((q) => ({question: q.question, answer: q.choices[q.answer_index], subtopic: q.subtopic || ""}));
-  let name = key;
-  try { name = topicInfo(store, key).name; } catch (e) { /* deleted assignment */ }
-  return {topic: key, name, totals: prog.totals(), subtopics: prog.allSubtopics(), weak: prog.weakSpots(), misses};
+  let name = key, personal = false;
+  try { const info = topicInfo(store, key); name = info.name; personal = !!info.personal; } catch (e) { /* deleted assignment */ }
+  return {topic: key, name, personal, totals: prog.totals(), subtopics: prog.allSubtopics(), weak: prog.weakSpots(), misses};
 }
 
 export function studyPlan(llm, rep) {
   const weak = rep.weak.length ? rep.weak : rep.subtopics.slice(0, 3);
-  return llm.stream(prompts.weakSpots(rep.name, weak, rep.misses.map((m) => m.question)), {temperature: 0.5, maxTokens: 500});
+  return llm.stream(prompts.weakSpots(rep.name, weak, rep.misses.map((m) => m.question), rep.personal), {temperature: 0.5, maxTokens: 500});
 }
 
 export function streak(daySet, today) {
@@ -3151,6 +3174,7 @@ export function moduleFiles(store, onlyKey) {
     let folder = safeName(m.name.replace(/\s*\(.*\)\s*$/, ""));
     while (used.has(folder)) folder += " (" + m.key + ")";
     used.add(folder);
+    if (isPersonal(m) && !onlyKey) folder = "My learning/" + folder;
     files.push({path: folder + "/About this module.txt", text: moduleText(m)});
     for (const a of asg.list(m.key)) files.push({path: folder + "/Assignments/" + safeName(a.title) + ".txt", text: assignmentMarkdown(a)});
     moduleTopics(m).forEach((t, i) => {
@@ -3220,6 +3244,7 @@ export function importBackup(store, data) {
     have[k] = {key: k, name: String(m.name).trim().slice(0, 120), description: String(m.description || "").slice(0, 500),
       notes: String(m.notes || ""), my_notes: String(m.my_notes || ""), subtopics: cleanSubtopics(m.subtopics || []),
       classes: (Array.isArray(m.classes) ? m.classes : []).map(validClass).filter(Boolean), topics: m.topics !== undefined ? validTopics(m.topics) : moduleTopics(have[k]), created_at: m.created_at || nowIso()};
+    if (m.section === PERSONAL_SECTION) have[k].section = PERSONAL_SECTION;
     const res = validResources(m.resources);
     if (res) have[k].resources = res;
     counts.modules++;
